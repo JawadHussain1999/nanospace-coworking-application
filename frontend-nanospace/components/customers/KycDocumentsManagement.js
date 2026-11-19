@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Badge, Button, Card, CardBody, Form, FormGroup, Input, Label, Spinner } from 'reactstrap';
-import { FiCheck, FiDownload, FiFileText, FiUpload, FiX, FiTrash2 } from 'react-icons/fi';
+import { FiCheck, FiDownload, FiFileText, FiUpload, FiX, FiTrash2, FiPlus } from 'react-icons/fi';
 import DataTable from '../shared/DataTable';
 import DeleteConfirmModal from '../shared/DeleteConfirmModal';
 import { customers as sampleCustomers } from '../../data/mockData';
@@ -9,6 +9,7 @@ import { useAppSelector } from '../../store/hooks';
 import { deleteKycDocument, getKycDocuments, saveKycDocument, updateKycDocumentStatus } from '../../services/kycDocuments';
 import { api, getApiCollection, getApiErrorMessage, isApiEnabled, normalizeApiCustomer } from '../../services/api';
 import { showSuccess, showError } from '../../utils/toast';
+import CustomerQuickCreateModal from './CustomerQuickCreateModal';
 
 const allowedFiles = {
   pdf: 'application/pdf',
@@ -32,6 +33,8 @@ export default function KycDocumentsManagement({ user }) {
   const isSelfService = isCustomer || isEmployee;
   const [documents, setDocuments] = useState([]);
   const [apiCustomers, setApiCustomers] = useState([]);
+  const [createdCustomers, setCreatedCustomers] = useState([]);
+  const [customerQuickCreateOpen, setCustomerQuickCreateOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [documentType, setDocumentType] = useState(documentTypes[0]);
@@ -42,11 +45,11 @@ export default function KycDocumentsManagement({ user }) {
   const fileInputRef = useRef(null);
 
   const customerOptions = useMemo(() => {
-    const candidates = isApiEnabled ? apiCustomers : [
+    const candidates = [...(isApiEnabled ? apiCustomers : [
       ...demoCustomers,
       ...sampleCustomers.map((customer) => ({ ...customer, id: customer.email })),
       ...userAccounts.filter((account) => account.role === 'customer' && account.status === 'Active'),
-    ];
+    ]), ...createdCustomers];
     const uniqueCustomers = new Map();
     candidates.forEach((customer) => {
       const email = customer.email?.trim().toLowerCase();
@@ -63,7 +66,7 @@ export default function KycDocumentsManagement({ user }) {
       }
     });
     return [...uniqueCustomers.values()].sort((left, right) => left.name.localeCompare(right.name));
-  }, [apiCustomers, user.branch, user.role, userAccounts]);
+  }, [apiCustomers, createdCustomers, user.branch, user.role, userAccounts]);
 
   const currentCustomer = isSelfService
     ? { id: user.id || user.email, email: user.email.trim().toLowerCase(), name: user.name, branch: user.branch || '' }
@@ -304,6 +307,11 @@ export default function KycDocumentsManagement({ user }) {
                 <option value="">Choose a customer</option>
                 {customerOptions.map((customer) => <option key={customer.email} value={customer.email}>{customer.name} · {customer.branch}</option>)}
               </Input>
+              {canReview && (
+                <Button type="button" color="link" size="sm" className="p-0 mt-1" onClick={() => setCustomerQuickCreateOpen(true)}>
+                  <FiPlus className="me-1" />Add customer
+                </Button>
+              )}
             </FormGroup>}
             <div className="row g-3">
               <div className="col-md-5">
@@ -347,6 +355,19 @@ export default function KycDocumentsManagement({ user }) {
       </Card>
 
       <Alert color="light" className="small mt-3">Demo mode stores documents in this browser only. KYC files are sensitive: connect secure, access-controlled backend storage before production use.</Alert>
+      <CustomerQuickCreateModal
+        key={`${customerQuickCreateOpen}-${user.branch || ''}`}
+        isOpen={customerQuickCreateOpen}
+        onClose={() => setCustomerQuickCreateOpen(false)}
+        user={user}
+        branch={user.branch}
+        onCreated={(customer) => {
+          setCreatedCustomers((current) => [customer, ...current.filter((item) =>
+            String(item.email || '').toLowerCase() !== String(customer.email || '').toLowerCase()
+          )]);
+          setSelectedCustomer(String(customer.email || '').trim().toLowerCase());
+        }}
+      />
       <DeleteConfirmModal
         isOpen={Boolean(docToDelete)}
         toggle={() => setDocToDelete(null)}

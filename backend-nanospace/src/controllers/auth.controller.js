@@ -482,6 +482,9 @@ const updateProfileHandler = asyncHandler(async (req, res) => {
   const avatarProvided = avatar !== undefined || avatarUrl !== undefined;
   const newAvatar = avatar !== undefined ? avatar : (avatarUrl !== undefined ? avatarUrl : null);
 
+  if (newEmail && newEmail !== String(req.user.email || '').trim().toLowerCase()) {
+    return res.status(400).json({ error: 'Email address cannot be changed after account creation.' });
+  }
   if (newEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
     return res.status(400).json({ error: 'Please enter a valid email address.' });
   }
@@ -492,17 +495,6 @@ const updateProfileHandler = asyncHandler(async (req, res) => {
   }
   if (normalizedPan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(normalizedPan)) {
     return res.status(400).json({ error: 'Please enter a valid 10-character PAN number.' });
-  }
-
-  // If email is changing, ensure it is not taken by another user
-  if (newEmail && newEmail !== req.user.email.toLowerCase()) {
-    const conflict = await pool.query(
-      'SELECT id FROM users WHERE LOWER(email) = LOWER($1) AND id != $2',
-      [newEmail, req.user.id]
-    );
-    if (conflict.rowCount > 0) {
-      return res.status(409).json({ error: 'This email address is already registered to another account.' });
-    }
   }
 
   const updateResult = await pool.query(
@@ -517,7 +509,7 @@ const updateProfileHandler = asyncHandler(async (req, res) => {
     [
       req.user.id,
       newName,
-      newEmail,
+      null,
       avatarProvided,
       newAvatar ? String(newAvatar).trim() : null,
     ]
@@ -541,7 +533,7 @@ const updateProfileHandler = asyncHandler(async (req, res) => {
            updated_at = NOW()
        WHERE user_id = $1`,
       [
-        req.user.id, newName, newEmail,
+        req.user.id, newName, null,
         phone !== undefined, phone === undefined ? null : String(phone).trim(),
         companyName !== undefined, companyName === undefined ? null : String(companyName).trim(),
         gstin !== undefined, normalizedGstin ?? null,

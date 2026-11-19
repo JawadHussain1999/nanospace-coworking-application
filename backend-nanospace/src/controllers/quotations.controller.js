@@ -29,7 +29,7 @@ const u=req.user;let result;
  res.json({data:result.rows});
 }));
 router.post('/',allowRoles(...staff),ah(async(req,res)=>{
- const u=req.user;const {branchId,customerId,items,discountAmount=0,validUntil,notes,taxRate=18,taxMode='CGST_SGST'}=req.body;
+ const u=req.user;const {branchId,customerId,items,discountAmount=0,validUntil,notes,taxRate=18,taxMode='CGST_SGST',referenceNumber,subject,paymentTerms,termsAndConditions}=req.body;
  const branch=u.role==='SUPER_ADMIN'?branchId:u.branch_id;
  if(!branch||!customerId||!Array.isArray(items)||!items.length)return res.status(400).json({error:'branchId, customerId and a non-empty items array are required.'});
  const uuidPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -87,9 +87,9 @@ router.post('/',allowRoles(...staff),ah(async(req,res)=>{
   );
   const number=`${prefix}-QT-${String(Number(latest.rows[0].latest)+1).padStart(2,'0')}`;
   const result=await client.query(
-   `INSERT INTO quotations(branch_id,customer_id,created_by,quotation_number,items,subtotal,tax_amount,discount_amount,total_amount,tax_rate,tax_mode,valid_until,notes)
-    VALUES($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
-   [branch,customerId,u.id,number,JSON.stringify(taxedSnapshots),subtotal,taxAmount,discount,total,rate,mode,validUntil||null,notes||null]
+   `INSERT INTO quotations(branch_id,customer_id,created_by,quotation_number,items,subtotal,tax_amount,discount_amount,total_amount,tax_rate,tax_mode,valid_until,notes,reference_number,subject,payment_terms,terms_and_conditions)
+    VALUES($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
+   [branch,customerId,u.id,number,JSON.stringify(taxedSnapshots),subtotal,taxAmount,discount,total,rate,mode,validUntil||null,notes||null,referenceNumber||null,subject||null,paymentTerms||null,termsAndConditions||null]
   );
   createdQuotation={
    ...result.rows[0],

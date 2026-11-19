@@ -124,6 +124,7 @@ export const apiEndpoints = {
   },
   invoices: {
     list: '/invoices',
+    nextNumber: '/invoices/next-number',
     detail: (id) => `/invoices${idPath(id)}`,
     create: '/invoices',
     update: (id) => `/invoices${idPath(id)}`,

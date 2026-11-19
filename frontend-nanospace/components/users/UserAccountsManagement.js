@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
-import { Alert, Badge, Button, Card, Form, FormGroup, Input, Label, Modal, ModalBody, ModalHeader, Spinner } from 'reactstrap';
-import { FiEdit2, FiPlus, FiUserCheck, FiShield, FiTrash2 } from 'react-icons/fi';
+import { Alert, Badge, Button, Card, Form, Input, Label, Modal, ModalBody, ModalHeader, Spinner } from 'reactstrap';
+import { FiEdit2, FiPlus, FiMail, FiUser, FiUserCheck, FiShield, FiTrash2 } from 'react-icons/fi';
 import DataTable from '../shared/DataTable';
 import UserAvatar from '../shared/UserAvatar';
 import DeleteConfirmModal from '../shared/DeleteConfirmModal';
@@ -298,96 +298,139 @@ export default function UserAccountsManagement({ user: propUser } = {}) {
         )}
       </Card>
 
-      <Modal isOpen={modalOpen} toggle={() => setModalOpen(false)} centered size="lg">
-        <ModalHeader toggle={() => setModalOpen(false)}>
-          {editingEmail ? 'Edit user account & role' : 'Add user account'}
+      <Modal
+        isOpen={modalOpen}
+        toggle={() => setModalOpen(false)}
+        centered
+        size="lg"
+        className="user-account-modal"
+      >
+        <ModalHeader toggle={() => setModalOpen(false)} className="user-account-modal-header">
+          <div className="user-account-modal-title">
+            <span className="customer-create-title-icon"><FiUser /></span>
+            <div>
+              <div className="customer-create-title-line">
+                <span>{editingEmail ? 'Edit User Account' : 'Add User Account'}</span>
+                {!editingEmail && <span className="customer-create-new-badge">NEW</span>}
+              </div>
+              <small>{editingEmail ? 'Update account details and access.' : 'Create a user account and set their access.'}</small>
+            </div>
+          </div>
         </ModalHeader>
         <ModalBody>
-          {isSuperAdmin && editingEmail && (
-            <Alert color="primary" className="py-2 small mb-3">
-              <FiShield className="me-1" />
-              As <strong>Super Admin</strong>, you can change this user&apos;s role, branch, and access privileges.
-            </Alert>
-          )}
-          <Form onSubmit={saveAccount} className="modal-compact-form">
-            <FormGroup>
-              <Label for="account-name">Full name</Label>
-              <Input
-                id="account-name"
-                required
-                maxLength="100"
-                value={form.name}
-                onChange={(event) => setForm({ ...form, name: event.target.value })}
-              />
-            </FormGroup>
-            <FormGroup>
-              <Label for="account-email">Email</Label>
-              <Input
-                id="account-email"
-                type="email"
-                required
-                value={form.email}
-                onChange={(event) => setForm({ ...form, email: event.target.value })}
-              />
-            </FormGroup>
-            <FormGroup>
-              <Label for="account-role">
-                Role {isSuperAdmin ? <Badge color="primary" className="ms-1">Super Admin Editable</Badge> : null}
-              </Label>
-              <Input
-                id="account-role"
-                type="select"
-                value={form.role}
-                disabled={!isSuperAdmin}
-                onChange={(event) => {
-                  const role = event.target.value;
-                  setForm({
-                    ...form,
-                    role,
-                    branch: role === 'super_admin' ? 'All branches' : form.branch === 'All branches' ? BRANCHES[0] : form.branch,
-                  });
-                }}
-              >
-                {ROLE_OPTIONS.map(([role, label]) => (
-                  <option key={role} value={role}>{label}</option>
-                ))}
-              </Input>
-            </FormGroup>
-            {form.role !== 'super_admin' && (
-              <FormGroup>
-                <Label for="account-branch">Branch assignment</Label>
-                <Input
-                  id="account-branch"
-                  type="select"
-                  value={form.branch}
-                  disabled={!isSuperAdmin}
-                  onChange={(event) => setForm({ ...form, branch: event.target.value })}
-                >
-                  {BRANCHES.map((branch) => (
-                    <option key={branch}>{branch}</option>
-                  ))}
-                </Input>
-              </FormGroup>
+          <Form onSubmit={saveAccount} className="user-account-form">
+            {isSuperAdmin && editingEmail && (
+              <Alert color="primary" className="py-2 small user-account-permission-note">
+                <FiShield className="me-1" />
+                As <strong>Super Admin</strong>, you can change this user&apos;s role, branch, and access privileges.
+              </Alert>
             )}
-            <FormGroup>
-              <Label for="account-status">Status</Label>
-              <Input
-                id="account-status"
-                type="select"
-                value={form.status}
-                onChange={(event) => setForm({ ...form, status: event.target.value })}
-              >
-                <option>Active</option>
-                <option>Inactive</option>
-              </Input>
-            </FormGroup>
-            <div className="modal-compact-form-actions d-flex justify-content-end gap-2 mt-4">
-              <Button color="light" type="button" onClick={() => setModalOpen(false)}>Cancel</Button>
-              <Button color="primary" className="btn-primary-custom" type="submit" disabled={busy}>
-                {busy ? <Spinner size="sm" className="me-2" /> : null}
-                {editingEmail ? 'Save changes' : 'Add account'}
-              </Button>
-            </div>
+            <section className="customer-create-card">
+              <div className="customer-create-card-heading">
+                <div className="customer-create-section-icon"><FiUser /></div>
+                <div>
+                  <h2>Account Information</h2>
+                  <p>User identity and access settings</p>
+                </div>
+                <span className="customer-create-section-tag">USER ACCOUNT</span>
+              </div>
+              <div className="customer-create-card-body">
+                <div className="customer-create-grid user-account-grid">
+                  <div className="customer-create-field">
+                    <Label className="customer-create-label" for="account-name">Full name <span className="required-star"> *</span></Label>
+                    <div className="customer-create-input-icon">
+                      <FiUser />
+                      <Input
+                        id="account-name"
+                        required
+                        maxLength="100"
+                        value={form.name}
+                        placeholder="Enter full name"
+                        onChange={(event) => setForm({ ...form, name: event.target.value })}
+                      />
+                    </div>
+                  </div>
+                  <div className="customer-create-field">
+                    <Label className="customer-create-label" for="account-email">Email <span className="required-star"> *</span></Label>
+                    <div className="customer-create-input-icon">
+                      <FiMail />
+                      <Input
+                        id="account-email"
+                        type="email"
+                        required
+                        value={form.email}
+                        disabled={Boolean(editingEmail)}
+                        aria-describedby={editingEmail ? 'account-email-locked' : undefined}
+                        placeholder="user@email.com"
+                        onChange={(event) => setForm({ ...form, email: event.target.value })}
+                      />
+                    </div>
+                    {editingEmail && <small id="account-email-locked" className="customer-create-hint">Email cannot be changed after account creation.</small>}
+                  </div>
+                  <div className="customer-create-field">
+                    <Label className="customer-create-label" for="account-role">
+                      Role {isSuperAdmin && <Badge color="primary" className="ms-1">Super Admin Editable</Badge>}
+                    </Label>
+                    <Input
+                      id="account-role"
+                      type="select"
+                      value={form.role}
+                      disabled={!isSuperAdmin}
+                      onChange={(event) => {
+                        const role = event.target.value;
+                        setForm({
+                          ...form,
+                          role,
+                          branch: role === 'super_admin' ? 'All branches' : form.branch === 'All branches' ? BRANCHES[0] : form.branch,
+                        });
+                      }}
+                    >
+                      {ROLE_OPTIONS.map(([role, label]) => (
+                        <option key={role} value={role}>{label}</option>
+                      ))}
+                    </Input>
+                  </div>
+                  {form.role !== 'super_admin' && (
+                    <div className="customer-create-field">
+                      <Label className="customer-create-label" for="account-branch">Branch assignment</Label>
+                      <Input
+                        id="account-branch"
+                        type="select"
+                        value={form.branch}
+                        disabled={!isSuperAdmin}
+                        onChange={(event) => setForm({ ...form, branch: event.target.value })}
+                      >
+                        {BRANCHES.map((branch) => (
+                          <option key={branch}>{branch}</option>
+                        ))}
+                      </Input>
+                    </div>
+                  )}
+                  <div className="customer-create-field">
+                    <Label className="customer-create-label" for="account-status">Status</Label>
+                    <Input
+                      id="account-status"
+                      type="select"
+                      value={form.status}
+                      onChange={(event) => setForm({ ...form, status: event.target.value })}
+                    >
+                      <option>Active</option>
+                      <option>Inactive</option>
+                    </Input>
+                  </div>
+                </div>
+              </div>
+            </section>
+            <footer className="customer-create-footer user-account-footer">
+              <span>Review account information before saving.</span>
+              <div>
+                <Button type="button" className="customer-create-cancel" onClick={() => setModalOpen(false)}>Cancel</Button>
+                <Button type="submit" className="customer-create-save" disabled={busy}>
+                  {busy ? <Spinner size="sm" /> : <FiUser />}
+                  {editingEmail ? 'Save Changes' : 'Add User'}
+                </Button>
+              </div>
+            </footer>
           </Form>
         </ModalBody>
       </Modal>

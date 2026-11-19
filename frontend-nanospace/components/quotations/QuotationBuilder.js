@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import dynamic from 'next/dynamic';
-import { Alert, Badge, Button, Card, CardBody, Col, FormGroup, Input, Label, Row } from 'reactstrap';
-import { FiDownload, FiFileText, FiMail, FiPlus, FiSearch, FiTrash2, FiUserCheck } from 'react-icons/fi';
+import { useRouter } from 'next/router';
+import { Alert, Button, Col, Form, FormGroup, Input, Label, Modal, ModalBody, ModalFooter, ModalHeader, Row } from 'reactstrap';
+import { FiArrowLeft, FiDownload, FiMail, FiPlus, FiSearch, FiTrash2 } from 'react-icons/fi';
 import { SiWhatsapp } from 'react-icons/si';
 import { useDispatch, useSelector } from 'react-redux';
 import { demoCustomers } from '../../data/inventory';
@@ -19,7 +19,6 @@ import {
   normalizeInventoryItem,
 } from '../../services/api';
 
-const SelectableDataTable = dynamic(() => import('react-data-table-component'), { ssr: false });
 const company = {
   name: 'Vijaya Krishna Alliance Nanospace',
   brand: 'NanoSpace Co-Working',
@@ -92,28 +91,33 @@ function amountInWords(value) {
   return `Indian Rupees ${words || 'Zero'}${paise ? ` and ${twoDigits(paise)} Paise` : ''} Only`;
 }
 
-const columns = [
-  { name: 'Item', selector: (row) => row.name, sortable: true, wrap: true, grow: 2 },
-  { name: 'Item ID', selector: (row) => row.id, sortable: true, wrap: true },
-  { name: 'Rate', selector: (row) => money(row.rate), sortable: true, right: true },
-  { name: 'Unit', selector: (row) => row.unit, sortable: true },
-  { name: 'Status', cell: (row) => <Badge color="success" pill>{row.status}</Badge> },
-];
-
 export default function QuotationBuilder({ user, onSaved }) {
+  const router = useRouter();
   const dispatch = useDispatch();
   const inventory = useSelector((state) => state.inventory);
   const savedQuotations = useSelector((state) => state.workspace.quotations);
   const [apiCustomers, setApiCustomers] = useState([]);
+  const [createdCustomers, setCreatedCustomers] = useState([]);
   const [apiQuotations, setApiQuotations] = useState([]);
   const [customerId, setCustomerId] = useState('');
+  const [customerModalOpen, setCustomerModalOpen] = useState(false);
+  const [customerSaving, setCustomerSaving] = useState(false);
+  const [customerDraft, setCustomerDraft] = useState({ name: '', email: '', phone: '', company: '' });
   const [branch, setBranch] = useState(() => getInitialQuotationBranch(user.branch));
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState([]);
+  const [pendingProducts, setPendingProducts] = useState([]);
+  const [productPickerOpen, setProductPickerOpen] = useState(false);
+  const [multipleSelect, setMultipleSelect] = useState(true);
+  const [inventorySort, setInventorySort] = useState('id');
   const [quantities, setQuantities] = useState({});
   const [discount, setDiscount] = useState(0);
   const [taxRate, setTaxRate] = useState(18);
   const [taxMode, setTaxMode] = useState('CGST_SGST');
+  const [paymentTerms, setPaymentTerms] = useState('Cash');
+  const [referenceNumber, setReferenceNumber] = useState('');
+  const [subject, setSubject] = useState('');
+  const [termsAndConditions, setTermsAndConditions] = useState(terms.join('\n'));
   const [validUntil, setValidUntil] = useState('');
   const [notes, setNotes] = useState('');
   const [notice, setNotice] = useState('');
@@ -123,17 +127,22 @@ export default function QuotationBuilder({ user, onSaved }) {
   const [whatsappBusy, setWhatsappBusy] = useState(false);
   const [savedQuoteNumber, setSavedQuoteNumber] = useState(null);
 
-  const customers = isApiEnabled ? apiCustomers : demoCustomers;
+  const customers = isApiEnabled ? apiCustomers : [...demoCustomers, ...createdCustomers];
   const quotationHistory = isApiEnabled ? apiQuotations : savedQuotations;
   const quoteNumber = savedQuoteNumber || getNextQuotationNumber(quotationHistory, branch);
   const selectedBranchDetails = getQuotationBranchDetails(branch);
-  const customer = customers.find((entry) => (entry.id || entry._id || entry.email) === customerId);
+  const customer = customers.find((entry) => String(entry.id || entry._id || entry.email) === customerId);
   const customerOptions = user.role === 'super_admin'
     ? customers
     : customers.filter((entry) => (entry.branch?.name || entry.branch) === (user.branch || branch));
   const filteredInventory = inventory.filter((item) =>
     item.status === 'Active' && `${item.name} ${item.id} ${item.description}`.toLowerCase().includes(search.toLowerCase())
   );
+  const sortedInventory = [...filteredInventory].sort((first, second) => {
+    if (inventorySort === 'name') return String(first.name).localeCompare(String(second.name));
+    if (inventorySort === 'rate') return Number(first.rate) - Number(second.rate);
+    return String(first.id).localeCompare(String(second.id));
+  });
   const lines = selected.map((item) => {
     const quantity = Math.max(1, Number(quantities[item.id] || 1));
     return { ...item, quantity, lineTotal: Number((Number(item.rate) * quantity).toFixed(2)) };
@@ -150,6 +159,62 @@ export default function QuotationBuilder({ user, onSaved }) {
     if (!savedQuoteNumber) return;
     setSavedQuoteNumber(null);
     setNotice(`Quotation ${savedQuoteNumber} remains saved. Save again to create a quotation for the updated details.`);
+  };
+
+  const openCreateCustomer = () => {
+    setCustomerDraft({ name: '', email: '', phone: '', company: '' });
+    setCustomerModalOpen(true);
+  };
+
+  const createCustomer = async (event) => {
+    event.preventDefault();
+    const name = customerDraft.name.trim();
+    const email = customerDraft.email.trim().toLowerCase();
+    const phone = customerDraft.phone.trim();
+    if (!name || !email || !phone) {
+      setNotice('Customer name, email, and phone are required.');
+      return;
+    }
+
+    setCustomerSaving(true);
+    try {
+      let newCustomer;
+      if (isApiEnabled) {
+        const response = await api.customers.create({
+          fullName: name,
+          email,
+          phone,
+          companyName: customerDraft.company.trim(),
+          branch,
+        });
+        newCustomer = normalizeApiCustomer(getApiPayload(response));
+        setApiCustomers((current) => [newCustomer, ...current.filter((item) => item.id !== newCustomer.id)]);
+      } else {
+        newCustomer = {
+          id: `local-customer-${Date.now()}`,
+          name,
+          email,
+          phone,
+          company: customerDraft.company.trim(),
+          branch,
+          status: 'Active',
+        };
+        setCreatedCustomers((current) => [newCustomer, ...current]);
+      }
+
+      invalidateSavedQuotation();
+      setCustomerId(String(newCustomer.id || newCustomer._id || newCustomer.email));
+      setCustomerModalOpen(false);
+      setNotice(isApiEnabled ? 'Customer created and selected for this quotation.' : 'Customer added for this quotation.');
+      showSuccess(isApiEnabled ? 'Customer created and selected.' : 'Customer added for this quotation.');
+    } catch (error) {
+      console.error('Could not create customer from quotation:', error);
+      const message = getApiErrorMessage(error, 'Customer could not be created.');
+      setNotice(message);
+      showError(message);
+    } finally {
+      setCustomerSaving(false);
+    }
   };
 
   useEffect(() => {
@@ -204,6 +269,10 @@ export default function QuotationBuilder({ user, onSaved }) {
       taxMode,
       validUntil,
       notes,
+      referenceNumber,
+      subject,
+      paymentTerms,
+      termsAndConditions,
     };
 
     setApiBusy(true);
@@ -448,15 +517,20 @@ export default function QuotationBuilder({ user, onSaved }) {
         y += 7;
       }
 
-      const termColumns = [terms.slice(0, 7), terms.slice(7)];
+      const quotationTerms = termsAndConditions.split(/\r?\n/).map((term) => term.trim()).filter(Boolean);
+      const columnSize = Math.ceil(quotationTerms.length / 2);
+      const termColumns = [
+        quotationTerms.slice(0, columnSize).map((term, index) => ({ number: index + 1, lines: doc.splitTextToSize(`${index + 1}. ${term}`, 85) })),
+        quotationTerms.slice(columnSize).map((term, index) => {
+          const number = columnSize + index + 1;
+          return { number, lines: doc.splitTextToSize(`${number}. ${term}`, 85) };
+        }),
+      ];
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(6.2);
-      const termRows = termColumns.map((columnTerms) => columnTerms.map((term, index) => ({
-        text: `${index + (columnTerms === termColumns[0] ? 1 : 8)}. ${term}`,
-        lines: doc.splitTextToSize(`${index + (columnTerms === termColumns[0] ? 1 : 8)}. ${term}`, 85),
-      })));
-      const termRowHeights = Array.from({ length: 7 }, (_, index) =>
-        Math.max(...termRows.map((column) => column[index].lines.length * 3.4 + 1.2))
+      const termRowHeights = Array.from(
+        { length: Math.max(...termColumns.map((column) => column.length), 0) },
+        (_, index) => Math.max(...termColumns.map((column) => (column[index]?.lines.length || 0) * 3.4 + 1.2))
       );
       const termsHeight = 9 + termRowHeights.reduce((sum, height) => sum + height, 0) + 4;
       if (y + termsHeight + 18 > contentBottom) {
@@ -476,11 +550,13 @@ export default function QuotationBuilder({ user, onSaved }) {
       line(105, y + 8, 105, y + termsHeight);
       let termY = y + 12;
       termRowHeights.forEach((rowHeight, rowIndex) => {
-        termRows.forEach((column, columnIndex) => {
+        termColumns.forEach((column, columnIndex) => {
+          const term = column[rowIndex];
+          if (!term) return;
           doc.setFont('helvetica', 'normal');
           doc.setFontSize(6.2);
           doc.setTextColor(...ink);
-          doc.text(column[rowIndex].lines, columnIndex === 0 ? 16 : 110, termY, { lineHeightFactor: 1.05 });
+          doc.text(term.lines, columnIndex === 0 ? 16 : 110, termY, { lineHeightFactor: 1.05 });
         });
         termY += rowHeight;
       });
@@ -635,177 +711,331 @@ export default function QuotationBuilder({ user, onSaved }) {
     }
   };
 
-  const handleSelect = ({ selectedRows }) => setSelected(selectedRows);
+  const openProductPicker = () => {
+    setPendingProducts(selected);
+    setSearch('');
+    setProductPickerOpen(true);
+  };
+  const handleSelect = (product) => {
+    setPendingProducts((current) => {
+      const alreadySelected = current.some((item) => String(item.id) === String(product.id));
+      if (alreadySelected) return current.filter((item) => String(item.id) !== String(product.id));
+      return multipleSelect ? [...current, product] : [product];
+    });
+  };
+  const handleMultipleSelectChange = (event) => {
+    const enabled = event.target.checked;
+    setMultipleSelect(enabled);
+    if (!enabled) setPendingProducts((current) => current.slice(0, 1));
+  };
+  const addSelectedProducts = () => {
+    const currentIds = selected.map((item) => String(item.id)).sort();
+    const nextIds = pendingProducts.map((item) => String(item.id)).sort();
+    if (currentIds.length !== nextIds.length || currentIds.some((id, index) => id !== nextIds[index])) {
+      invalidateSavedQuotation();
+    }
+    setSelected(pendingProducts);
+    setProductPickerOpen(false);
+    setSearch('');
+  };
 
   return (
     <div className="quotation-builder">
-      <div className="page-heading-row">
-        <div>
-          <div className="eyebrow">NANOSPACE / SALES</div>
-          <h2>Create quotation</h2>
-          <p>Select a customer, choose items from inventory and prepare a branded PDF proposal.</p>
+      <div className="quote-editor-header">
+        <div className="quote-editor-title">
+          <Button color="light" className="quotation-back-button" onClick={() => router.push('/quotations')} aria-label="Back to quotations">
+            <FiArrowLeft />
+          </Button>
+          <div><h2>Create Quote</h2><span>Prepare a customer quotation</span></div>
         </div>
-        <Badge color="light" className="text-dark">Quotation · {quoteNumber}</Badge>
+        <span className="quote-editor-section-label">Quote Entry</span>
       </div>
       {notice && (
         <Alert color={notice.toLowerCase().includes('saved') || notice.toLowerCase().includes('generated') ? 'success' : 'warning'} toggle={() => setNotice('')}>
           {notice}
         </Alert>
       )}
-      <Row className="g-4">
-        <Col xl="8">
-          <Card className="panel-card border-0">
-            <CardBody>
-              <div className="section-heading">
-                <span className="section-icon"><FiUserCheck /></span>
-                <div><h3>Customer & quotation details</h3><p>The quotation will be associated with the selected customer.</p></div>
-              </div>
-              <Row>
-                <Col md="7">
-                  <FormGroup>
-                    <Label>Select customer <span className="required-star">*</span></Label>
-                    <Input type="select" value={customerId} onChange={(event) => {
-                      if (event.target.value !== customerId) invalidateSavedQuotation();
-                      setCustomerId(event.target.value);
-                      const selectedCustomer = customers.find((entry) => (entry.id || entry._id || entry.email) === event.target.value);
-                      if (selectedCustomer && user.role === 'super_admin' && selectedCustomer.branch &&
-                        !/^all branches$/i.test(String(selectedCustomer.branch).trim())) {
-                        setBranch(selectedCustomer.branch);
-                      }
-                    }}>
-                      <option value="">Choose a customer...</option>
-                      {customerOptions.map((entry) => <option key={entry.id || entry.email} value={entry.id || entry.email}>{entry.name} — {entry.company || 'Individual'}</option>)}
-                    </Input>
-                  </FormGroup>
-                </Col>
-                <Col md="5">
-                  <FormGroup>
-                    <Label>Branch</Label>
-                    <Input type="select" value={branch} disabled={user.role !== 'super_admin'} onChange={(event) => {
-                      if (event.target.value !== branch) invalidateSavedQuotation();
-                      setBranch(event.target.value);
-                    }}>
-                      {['KPHB', 'Nanakramguda', 'Jubilee Hills', 'Kokapet'].map((name) => <option key={name}>{name}</option>)}
-                    </Input>
-                    <small className="text-secondary d-block mt-1">
-                      {selectedBranchDetails.address}
-                      {selectedBranchDetails.phone ? ` · ${selectedBranchDetails.phone}` : ''}
-                    </small>
-                  </FormGroup>
-                </Col>
-              </Row>
-              {customer && (
-                <div className="customer-inline-card">
-                  <div className="customer-avatar">{customer.name.split(' ').map((part) => part[0]).slice(0, 2).join('')}</div>
-                  <div><strong>{customer.name}</strong><p>{customer.company || 'Individual'} · {customer.email || customer.phone}</p></div>
-                  <Badge color="success" pill>Customer selected</Badge>
-                </div>
-              )}
-            </CardBody>
-          </Card>
-          <Card className="panel-card border-0 mt-4">
-            <CardBody>
-              <div className="panel-toolbar inventory-toolbar">
-                <div><h3>Inventory catalogue</h3><p>Prices are loaded from your NanoSpace inventory.</p></div>
-                <div className="table-search"><FiSearch size={16} /><Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search inventory..." bsSize="sm" /></div>
-              </div>
-              <div className="inventory-table">
-                <SelectableDataTable
-                  columns={columns}
-                  data={filteredInventory}
-                  keyField="id"
-                  selectableRows
-                  selectableRowsHighlight
-                  highlightOnHover
-                  pagination
-                  paginationPerPage={6}
-                  paginationRowsPerPageOptions={[6, 10, 15]}
-                  persistTableHead
-                  onSelectedRowsChange={handleSelect}
-                  noDataComponent="No inventory items match your search."
-                />
-              </div>
-              <small className="text-secondary d-block mt-2">Select any number of items, then set the quantity in the quotation summary.</small>
-            </CardBody>
-          </Card>
-          <Card className="panel-card border-0 mt-4">
-            <CardBody>
-              <div className="section-heading">
-                <span className="section-icon"><FiFileText /></span>
-                <div><h3>Tax, terms & validity</h3><p>GST is calculated at 18% by default; change the rate or tax treatment if required.</p></div>
-              </div>
-              <Row>
-                <Col md="6"><FormGroup><Label>Valid until</Label><Input type="date" value={validUntil} onChange={(event) => setValidUntil(event.target.value)} /></FormGroup></Col>
-                <Col md="3"><FormGroup><Label>Discount (₹)</Label><Input type="number" min="0" max={subtotal} value={discount} onChange={(event) => setDiscount(event.target.value)} /></FormGroup></Col>
-                <Col md="3"><FormGroup><Label>GST rate (%)</Label><Input type="number" min="0" max="100" step="0.01" value={taxRate} onChange={(event) => setTaxRate(event.target.value)} /></FormGroup></Col>
-              </Row>
+      <div className="quote-editor">
+        <section className="quote-info-panel">
+          <Row className="g-2">
+            <Col md="6" xl="4">
               <FormGroup>
-                <Label>Tax treatment</Label>
-                <Input type="select" value={taxMode} onChange={(event) => setTaxMode(event.target.value)}>
-                  <option value="CGST_SGST">Intra-state: CGST {parsedTaxRate / 2}% + SGST {parsedTaxRate / 2}%</option>
-                  <option value="IGST">Inter-state: IGST {parsedTaxRate}%</option>
+                <Label>Select customer <span className="required-star">*</span></Label>
+                <Input type="select" value={customerId} onChange={(event) => {
+                  if (event.target.value === '__create_customer__') {
+                    openCreateCustomer();
+                    return;
+                  }
+                  if (event.target.value !== customerId) invalidateSavedQuotation();
+                  setCustomerId(event.target.value);
+                  const selectedCustomer = customers.find((entry) => String(entry.id || entry._id || entry.email) === event.target.value);
+                  if (selectedCustomer && user.role === 'super_admin' && selectedCustomer.branch &&
+                    !/^all branches$/i.test(String(selectedCustomer.branch).trim())) {
+                    setBranch(selectedCustomer.branch);
+                  }
+                }}>
+                  <option value="">Choose a customer...</option>
+                  {customerOptions.map((entry) => <option key={entry.id || entry.email} value={entry.id || entry.email}>{entry.name} — {entry.company || 'Individual'}</option>)}
+                  <option value="__create_customer__">+ Create customer...</option>
                 </Input>
               </FormGroup>
-              <FormGroup><Label>Notes</Label><Input type="textarea" rows="3" value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Optional notes for the quotation..." /></FormGroup>
-              <small className="text-muted">The PDF includes the company details and all 14 configured terms and conditions.</small>
-            </CardBody>
-          </Card>
-        </Col>
-        <Col xl="4">
-          <Card className="quote-summary-card border-0">
-            <CardBody>
-              <div className="quote-summary-head">
-                <span className="summary-symbol"><FiFileText /></span>
-                <div><small>QUOTATION SUMMARY</small><h4>{quoteNumber}</h4></div>
-              </div>
-              <div className="quote-customer-summary">
-                <span>Prepared for</span><strong>{customer?.name || 'Select a customer'}</strong><small>{customer?.email || 'Customer email appears here'}</small>
-              </div>
-              <div className="quote-line-items">
-                {lines.length ? lines.map((item) => (
-                  <div className="quote-line" key={item.id}>
-                    <div className="quote-line-copy">
-                      <strong>{item.name}</strong><small>{money(item.rate)} / {item.unit}</small>
-                      <button type="button" onClick={() => setSelected((current) => current.filter((entry) => entry.id !== item.id))} className="remove-line"><FiTrash2 /> Remove</button>
-                    </div>
-                    <div className="quote-line-right">
-                      <Input aria-label={`Quantity for ${item.name}`} type="number" min="1" step="1" value={quantities[item.id] || 1} onChange={(event) => setQuantities((current) => ({ ...current, [item.id]: event.target.value }))} />
-                      <strong>{money(item.lineTotal)}</strong>
-                    </div>
-                  </div>
-                )) : <div className="empty-quote"><FiPlus /><strong>No items selected yet</strong><span>Choose inventory rows to add them here.</span></div>}
-              </div>
-              <div className="quote-totals">
-                <div><span>Subtotal</span><strong>{money(subtotal)}</strong></div>
-                <div><span>Discount</span><strong>− {money(discountAmount)}</strong></div>
-                {taxMode === 'IGST'
-                  ? <div><span>IGST ({parsedTaxRate}%)</span><strong>{money(taxAmount)}</strong></div>
-                  : <>
-                    <div><span>CGST ({parsedTaxRate / 2}%)</span><strong>{money(taxAmount / 2)}</strong></div>
-                    <div><span>SGST ({parsedTaxRate / 2}%)</span><strong>{money(taxAmount - taxAmount / 2)}</strong></div>
-                  </>}
-                <div className="grand-total"><span>Grand total</span><strong>{money(total)}</strong></div>
-              </div>
-              <Button color="primary" block className="btn-primary-custom mt-3" onClick={saveDraft} disabled={apiBusy || quotationSaved}>
-                <FiPlus className="me-2" />{apiBusy ? 'Saving…' : quotationSaved ? 'Quotation saved' : 'Save quotation'}
-              </Button>
-              <Button color="primary" outline block className="mt-2" onClick={generatePdf} disabled={apiBusy || pdfBusy}>
-                <FiDownload className="me-2" />{pdfBusy ? 'Generating…' : 'Generate quotation PDF'}
-              </Button>
-              <Button color="light" block className="mt-2" onClick={emailQuotation} disabled={apiBusy || emailBusy || whatsappBusy || !customer?.email || !lines.length}>
-                <FiMail className="me-2" />{emailBusy ? 'Sending…' : 'Email to customer'}
-              </Button>
-              <Button color="success" block className="mt-2" onClick={whatsappQuotation} disabled={apiBusy || pdfBusy || emailBusy || whatsappBusy || !customer?.phone || !lines.length}>
-                <SiWhatsapp className="me-2" />{whatsappBusy ? 'Preparing…' : 'Share on WhatsApp'}
-              </Button>
-              <small className="text-muted d-block mt-2">
-                WhatsApp opens with a prepared message and downloads the PDF. Attach the PDF in WhatsApp before sending.
-              </small>
-              <div className="pdf-note">Company branding, customer details, GST breakdown, amount in words and all terms appear in the PDF.</div>
-            </CardBody>
-          </Card>
-        </Col>
-      </Row>
+            </Col>
+            <Col md="3" xl="2"><FormGroup><Label>Quote #</Label><Input value={quoteNumber} readOnly /></FormGroup></Col>
+            <Col md="3" xl="2"><FormGroup><Label>Quote date</Label><Input value={new Date().toLocaleDateString('en-GB')} readOnly /></FormGroup></Col>
+            <Col md="3" xl="2"><FormGroup><Label>Expiry date</Label><Input type="date" value={validUntil} onChange={(event) => { invalidateSavedQuotation(); setValidUntil(event.target.value); }} /></FormGroup></Col>
+            <Col md="3" xl="2"><FormGroup><Label>Salesperson</Label><Input value={user.name || user.fullName || user.email || 'NanoSpace team'} readOnly /></FormGroup></Col>
+            <Col md="3" xl="2">
+              <FormGroup>
+                <Label>Branch</Label>
+                <Input type="select" value={branch} disabled={user.role !== 'super_admin'} onChange={(event) => {
+                  if (event.target.value !== branch) invalidateSavedQuotation();
+                  setBranch(event.target.value);
+                }}>
+                  {['KPHB', 'Nanakramguda', 'Jubilee Hills', 'Kokapet'].map((name) => <option key={name}>{name}</option>)}
+                </Input>
+              </FormGroup>
+            </Col>
+            <Col md="3" xl="2"><FormGroup><Label>Currency</Label><Input value="INR (₹)" readOnly /></FormGroup></Col>
+            <Col md="3" xl="2">
+              <FormGroup><Label>Payment terms</Label><Input type="select" value={paymentTerms} onChange={(event) => { invalidateSavedQuotation(); setPaymentTerms(event.target.value); }}>
+                {['Cash', 'Credit', 'Due on Receipt', 'Net 15', 'Net 30', 'Net 45', 'Net 60'].map((term) => <option key={term}>{term}</option>)}
+              </Input></FormGroup>
+            </Col>
+            <Col md="3" xl="2"><FormGroup><Label>Reference #</Label><Input value={referenceNumber} onChange={(event) => { invalidateSavedQuotation(); setReferenceNumber(event.target.value); }} placeholder="Optional" /></FormGroup></Col>
+            <Col md="6" xl="4"><FormGroup><Label>Subject</Label><Input value={subject} onChange={(event) => { invalidateSavedQuotation(); setSubject(event.target.value); }} placeholder="Workspace plan for your team" /></FormGroup></Col>
+            <Col xs="12"><FormGroup className="mb-1"><Label>Notes</Label><Input type="textarea" rows="2" value={notes} onChange={(event) => { invalidateSavedQuotation(); setNotes(event.target.value); }} placeholder="Optional notes for the quotation..." /></FormGroup></Col>
+          </Row>
+        </section>
+
+        <section className="quote-lines-section">
+          <div className="quote-entry-lines">
+            <div className="table-responsive">
+              <table className="table align-middle mb-0">
+                <colgroup>
+                  <col className="quote-col-number" />
+                  <col className="quote-col-product" />
+                  <col className="quote-col-quantity" />
+                  <col className="quote-col-price" />
+                  <col className="quote-col-total" />
+                  <col className="quote-col-action" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th scope="col">#</th>
+                    <th scope="col">Product / service</th>
+                    <th scope="col" className="text-center">Quantity</th>
+                    <th scope="col" className="text-end">Unit price</th>
+                    <th scope="col" className="text-end">Line total</th>
+                    <th scope="col" aria-label="Actions" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {lines.length ? lines.map((item, index) => (
+                    <tr key={item.id}>
+                      <td>{index + 1}</td>
+                      <td><strong>{item.name}</strong><small>{item.description || item.unit}</small></td>
+                      <td className="text-center"><Input aria-label={`Quantity for ${item.name}`} type="number" min="1" value={quantities[item.id] || 1} onChange={(event) => { invalidateSavedQuotation(); setQuantities((current) => ({ ...current, [item.id]: event.target.value })); }} /></td>
+                      <td className="text-end">{money(item.rate)}</td>
+                      <td className="text-end"><strong>{money(item.lineTotal)}</strong></td>
+                      <td><Button color="link" className="quote-entry-remove" aria-label={`Remove ${item.name}`} onClick={() => { invalidateSavedQuotation(); setSelected((current) => current.filter((entry) => entry.id !== item.id)); }}><FiTrash2 /></Button></td>
+                    </tr>
+                  )) : (
+                    <tr className="quote-empty-row"><td colSpan="6" className="quote-items-empty">
+                      <div className="quote-empty-state">
+                        <div><strong>No products added yet</strong><span>Select an item from your catalogue to start building this quote.</span></div>
+                        <Button color="light" onClick={openProductPicker}><FiPlus /> Select product</Button>
+                      </div>
+                    </td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <Button color="light" className="quote-add-line" onClick={openProductPicker}><FiPlus /> Add line</Button>
+        </section>
+
+        <section className="quote-bottom-panel">
+          <div className="quote-terms-fields">
+            <FormGroup className="mb-0"><Label>Terms &amp; Conditions</Label><Input type="textarea" rows="3" value={termsAndConditions} onChange={(event) => { invalidateSavedQuotation(); setTermsAndConditions(event.target.value); }} /></FormGroup>
+            <div className="quote-tax-settings">
+              <FormGroup><Label>Tax treatment</Label><Input type="select" value={taxMode} onChange={(event) => { invalidateSavedQuotation(); setTaxMode(event.target.value); }}>
+                <option value="CGST_SGST">Intra-state: CGST + SGST</option><option value="IGST">Inter-state: IGST</option>
+              </Input></FormGroup>
+              <FormGroup><Label>GST rate (%)</Label><Input type="number" min="0" max="100" step="0.01" value={taxRate} onChange={(event) => { invalidateSavedQuotation(); setTaxRate(event.target.value); }} /></FormGroup>
+            </div>
+          </div>
+          <div className="quote-total-panel">
+            <div><span>Subtotal</span><strong>{money(subtotal)}</strong></div>
+            <div className="quote-discount-row"><Label for="quote-discount">Discount</Label><Input id="quote-discount" type="number" min="0" max={subtotal} value={discount} onChange={(event) => { invalidateSavedQuotation(); setDiscount(event.target.value); }} /></div>
+            {taxMode === 'IGST'
+              ? <div><span>IGST ({parsedTaxRate}%)</span><strong>{money(taxAmount)}</strong></div>
+              : <>
+                <div><span>CGST ({parsedTaxRate / 2}%)</span><strong>{money(taxAmount / 2)}</strong></div>
+                <div><span>SGST ({parsedTaxRate / 2}%)</span><strong>{money(taxAmount - taxAmount / 2)}</strong></div>
+              </>}
+            <div className="quote-total-grand"><span>Quote Total</span><strong>{money(total)}</strong></div>
+          </div>
+        </section>
+        <footer className="quote-action-footer">
+          <Button color="light" onClick={() => router.push('/quotations')}>Cancel</Button>
+          <Button color="light" onClick={generatePdf} disabled={apiBusy || pdfBusy}><FiDownload />{pdfBusy ? 'Generating…' : 'Print / PDF'}</Button>
+          <Button color="light" onClick={emailQuotation} disabled={apiBusy || emailBusy || whatsappBusy || !customer?.email || !lines.length}><FiMail />{emailBusy ? 'Sending…' : 'Email customer'}</Button>
+          <Button color="primary" className="btn-primary-custom" onClick={saveDraft} disabled={apiBusy || quotationSaved}><FiPlus />{apiBusy ? 'Saving…' : quotationSaved ? 'Quotation saved' : 'Save as draft'}</Button>
+          <Button color="success" onClick={whatsappQuotation} disabled={apiBusy || pdfBusy || emailBusy || whatsappBusy || !customer?.phone || !lines.length}><SiWhatsapp />{whatsappBusy ? 'Preparing…' : 'Share on WhatsApp'}</Button>
+        </footer>
+      </div>
+      <Modal
+        isOpen={productPickerOpen}
+        toggle={() => setProductPickerOpen(false)}
+        centered
+        size="xl"
+        className="quotation-product-picker"
+      >
+        <ModalHeader toggle={() => setProductPickerOpen(false)}>
+          <div className="product-picker-heading">
+            <strong>Select product</strong>
+            <a href="/inventory" target="_blank" rel="noreferrer" className="product-picker-create">
+              <FiPlus /> Create new item
+            </a>
+            <label className="product-picker-multiple">
+              <Input type="checkbox" checked={multipleSelect} onChange={handleMultipleSelectChange} />
+              Multiple select
+            </label>
+          </div>
+          <span className="product-picker-shortcuts">Enter: confirm · Esc: cancel</span>
+        </ModalHeader>
+        <ModalBody>
+          <div className="product-picker-table">
+            <table className="table mb-0">
+              <thead>
+                <tr><th>Product code</th><th>Product name</th><th>Available qty</th><th>Average</th><th>Selling price</th><th>Action</th></tr>
+              </thead>
+              <tbody>
+                {sortedInventory.map((item) => {
+                  const isSelected = pendingProducts.some((product) => String(product.id) === String(item.id));
+                  const available = item.quantity ?? item.availableQuantity ?? item.available_quantity ?? item.stock;
+                  const average = item.averageRate ?? item.average_rate ?? item.averagePrice ?? item.average_price ?? item.costPrice ?? item.cost_price;
+                  return (
+                    <tr key={item.id} className={isSelected ? 'is-selected' : ''}>
+                      <td className="product-picker-code">{item.id}</td>
+                      <td>
+                        <strong>{item.name}</strong>
+                        <small>{item.description || item.unit}</small>
+                      </td>
+                      <td>{available == null ? '—' : `${available} ${item.unit || ''}`}</td>
+                      <td>{average == null ? '—' : money(average)}</td>
+                      <td>{money(item.rate)}</td>
+                      <td>
+                        <label className="product-picker-select">
+                          <Input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => handleSelect(item)}
+                            aria-label={`${isSelected ? 'Remove' : 'Select'} ${item.name}`}
+                          />
+                          <span>{isSelected ? 'Selected' : 'Select'}</span>
+                        </label>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {!sortedInventory.length && <tr><td colSpan="6" className="product-picker-empty">No active products match your search.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </ModalBody>
+        <ModalFooter>
+          <div className="product-picker-find">
+            <Label for="product-picker-search">Find</Label>
+            <div className="product-picker-search">
+              <FiSearch aria-hidden="true" />
+              <Input
+                id="product-picker-search"
+                autoFocus
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Search products..."
+              />
+            </div>
+          </div>
+          <div className="product-picker-footer-actions">
+            <label htmlFor="product-picker-sort">Sort by</label>
+            <Input id="product-picker-sort" type="select" value={inventorySort} onChange={(event) => setInventorySort(event.target.value)}>
+              <option value="id">Product code</option>
+              <option value="name">Product name</option>
+              <option value="rate">Selling price</option>
+            </Input>
+            <span className="product-picker-count">{pendingProducts.length} selected</span>
+            <Button color="primary" className="btn-primary-custom" onClick={addSelectedProducts} disabled={!pendingProducts.length}>OK</Button>
+            <Button color="light" onClick={() => setProductPickerOpen(false)}>Cancel</Button>
+          </div>
+        </ModalFooter>
+      </Modal>
+      <Modal
+        isOpen={customerModalOpen}
+        toggle={() => { if (!customerSaving) setCustomerModalOpen(false); }}
+        centered
+      >
+        <ModalHeader toggle={() => { if (!customerSaving) setCustomerModalOpen(false); }}>
+          Create customer
+        </ModalHeader>
+        <Form onSubmit={createCustomer}>
+          <ModalBody>
+            <p className="text-muted small">Create a customer profile and select it for this quotation.</p>
+            <FormGroup>
+              <Label for="quotation-customer-name">Full name <span className="required-star">*</span></Label>
+              <Input
+                id="quotation-customer-name"
+                value={customerDraft.name}
+                onChange={(event) => setCustomerDraft((current) => ({ ...current, name: event.target.value }))}
+                autoComplete="name"
+                required
+              />
+            </FormGroup>
+            <FormGroup>
+              <Label for="quotation-customer-email">Email address <span className="required-star">*</span></Label>
+              <Input
+                id="quotation-customer-email"
+                type="email"
+                value={customerDraft.email}
+                onChange={(event) => setCustomerDraft((current) => ({ ...current, email: event.target.value }))}
+                autoComplete="email"
+                required
+              />
+            </FormGroup>
+            <FormGroup>
+              <Label for="quotation-customer-phone">Phone number <span className="required-star">*</span></Label>
+              <Input
+                id="quotation-customer-phone"
+                type="tel"
+                inputMode="numeric"
+                maxLength="15"
+                value={customerDraft.phone}
+                onChange={(event) => setCustomerDraft((current) => ({ ...current, phone: event.target.value.replace(/\D/g, '').slice(0, 15) }))}
+                autoComplete="tel"
+                required
+              />
+            </FormGroup>
+            <FormGroup className="mb-0">
+              <Label for="quotation-customer-company">Company <span className="text-muted">(optional)</span></Label>
+              <Input
+                id="quotation-customer-company"
+                value={customerDraft.company}
+                onChange={(event) => setCustomerDraft((current) => ({ ...current, company: event.target.value }))}
+                autoComplete="organization"
+              />
+            </FormGroup>
+          </ModalBody>
+          <ModalFooter>
+            <Button color="light" type="button" onClick={() => setCustomerModalOpen(false)} disabled={customerSaving}>
+              Cancel
+            </Button>
+            <Button color="primary" type="submit" className="btn-primary-custom" disabled={customerSaving}>
+              {customerSaving ? 'Creating...' : 'Create and select'}
+            </Button>
+          </ModalFooter>
+        </Form>
+      </Modal>
     </div>
   );
 }

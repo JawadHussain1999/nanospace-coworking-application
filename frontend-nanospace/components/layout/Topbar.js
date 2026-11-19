@@ -324,8 +324,8 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
               )}
             </DropdownToggle>
             <DropdownMenu end className="shadow-lg border-0 notification-menu p-0">
-              <div className="px-3 py-2 fw-semibold d-flex align-items-center justify-content-between border-bottom">
-                <span className="d-flex align-items-center gap-2">
+              <div className="notification-menu-header px-3 py-2 fw-semibold d-flex align-items-center justify-content-between border-bottom">
+                <span className="notification-menu-heading d-flex align-items-center gap-2">
                   <FiBell size={15} className="text-primary" />
                   <span>Notifications</span>
                   {unreadCount > 0 && <Badge color="danger" pill style={{ fontSize: '11px' }}>{unreadCount} new</Badge>}
@@ -357,23 +357,23 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
                       key={notification.id}
                       className={`notification-item-card p-3 border-bottom ${!notification.read ? 'unread-bg' : ''}`}
                     >
-                      <div className="d-flex align-items-start justify-content-between gap-2 mb-1">
+                      <div className="notification-card-heading d-flex align-items-start justify-content-between gap-2 mb-1">
                         <strong className="notification-card-title text-dark">
                           {isBooking ? '📋 ' : ''}{notification.title || notification.subject || 'Notification'}
                         </strong>
-                        {!notification.read && <Badge color="primary" pill style={{ fontSize: '10.5px', padding: '2px 6px' }}>New</Badge>}
+                        {!notification.read && <Badge color="primary" pill className="notification-new-badge" style={{ fontSize: '10.5px', padding: '2px 6px' }}>New</Badge>}
                       </div>
-                      <div className="small text-muted notification-card-message mb-2" style={{ whiteSpace: 'pre-line', fontSize: '13.5px', lineHeight: 1.45 }}>
+                      <div className="small text-muted notification-card-message mb-2">
                         {notification.message || notification.body}
                       </div>
-                      <div className="d-flex align-items-center justify-content-between mt-2 pt-1 border-top border-light">
+                      <div className="notification-card-footer d-flex align-items-center justify-content-between mt-2 pt-1 border-top border-light">
                         {notifDateStr && (
-                          <span className="d-inline-flex align-items-center gap-1 text-primary fw-medium" style={{ fontSize: '12.5px' }}>
+                          <span className="notification-card-date d-inline-flex align-items-center gap-1 text-primary fw-medium">
                             <FiClock size={12} />
                             <span>{notifDateStr}</span>
                           </span>
                         )}
-                        <div className="d-flex align-items-center gap-2">
+                        <div className="notification-card-actions d-flex align-items-center gap-2">
                           {isBooking && (
                             <Button
                               color="link"
@@ -513,9 +513,11 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
                 type="email"
                 required
                 value={profile.email}
-                onChange={(event) => setProfile({ ...profile, email: event.target.value })}
+                disabled
+                aria-describedby="profile-email-locked"
                 placeholder="Enter your email"
               />
+              <small id="profile-email-locked" className="customer-create-hint">Email cannot be changed after account creation.</small>
             </FormGroup>
             <FormGroup className="profile-role-field">
               <Label>Role</Label>

@@ -57,6 +57,7 @@ import {
 } from '../../data/workspaceArchitecture';
 import { api, isApiEnabled, getApiErrorMessage } from '../../services/api';
 import { showSuccess, showError } from '../../utils/toast';
+import CustomerQuickCreateModal from '../customers/CustomerQuickCreateModal';
 
 export default function WorkspaceArchitectureBuilder({
   user,
@@ -82,8 +83,15 @@ export default function WorkspaceArchitectureBuilder({
   const [assignModalOpen, setAssignModalOpen] = useState(false);
   const [assigningSpace, setAssigningSpace] = useState(null);
   const [assignedCustomerId, setAssignedCustomerId] = useState('');
+  const [createdCustomers, setCreatedCustomers] = useState([]);
+  const [customerQuickCreateOpen, setCustomerQuickCreateOpen] = useState(false);
   const [apiBusy, setApiBusy] = useState(false);
   const [spaceToDelete, setSpaceToDelete] = useState(null);
+  const canCreateCustomers = ['super_admin', 'branch_admin', 'reception_admin'].includes(String(user?.role || '').toLowerCase());
+  const availableCustomers = [
+    ...customers.filter((customer) => !createdCustomers.some((created) => String(created.id) === String(customer.id))),
+    ...createdCustomers,
+  ];
 
   // Form State for Add / Edit Space
   const [formData, setFormData] = useState({
@@ -437,7 +445,7 @@ export default function WorkspaceArchitectureBuilder({
   // Save Customer Assignment
   const handleSaveAssignment = () => {
     if (!assigningSpace) return;
-    const customer = customers.find((c) => c.id === assignedCustomerId);
+    const customer = availableCustomers.find((c) => c.id === assignedCustomerId);
 
     const currentList = allArchitecture[currentBranch] || [];
     const updatedList = currentList.map((item) => {
@@ -1130,12 +1138,17 @@ export default function WorkspaceArchitectureBuilder({
               onChange={(e) => setAssignedCustomerId(e.target.value)}
             >
               <option value="">-- No Tenant (Mark as Available) --</option>
-              {customers.map((c) => (
+              {availableCustomers.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name || c.fullName} {c.company ? `(${c.company})` : ''} · {c.phone || c.email}
                 </option>
               ))}
             </Input>
+            {canCreateCustomers && (
+              <Button type="button" color="link" size="sm" className="p-0 mt-1" onClick={() => setCustomerQuickCreateOpen(true)}>
+                <FiPlus className="me-1" />Add customer
+              </Button>
+            )}
           </FormGroup>
         </ModalBody>
         <ModalFooter>
@@ -1147,6 +1160,17 @@ export default function WorkspaceArchitectureBuilder({
           </Button>
         </ModalFooter>
       </Modal>
+      <CustomerQuickCreateModal
+        key={`${customerQuickCreateOpen}-${currentBranch}`}
+        isOpen={customerQuickCreateOpen}
+        onClose={() => setCustomerQuickCreateOpen(false)}
+        user={user}
+        branch={currentBranch}
+        onCreated={(customer) => {
+          setCreatedCustomers((current) => [customer, ...current.filter((item) => String(item.id) !== String(customer.id))]);
+          setAssignedCustomerId(String(customer.id));
+        }}
+      />
       <DeleteConfirmModal
         isOpen={Boolean(spaceToDelete)}
         toggle={() => setSpaceToDelete(null)}

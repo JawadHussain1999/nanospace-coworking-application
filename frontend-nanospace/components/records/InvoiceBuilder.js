@@ -1,0 +1,658 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/router';
+import { Alert, Button, Col, Form, FormFeedback, FormGroup, Input, Label, Modal, ModalBody, ModalFooter, ModalHeader, Row, Spinner } from 'reactstrap';
+import { FiArrowLeft, FiPlus, FiSearch, FiTrash2 } from 'react-icons/fi';
+import { BRANCHES, customers as demoCustomers } from '../../data/mockData';
+import { inventory as demoInventory } from '../../data/inventory';
+import { api, getApiCollection, getApiErrorMessage, isApiEnabled, normalizeApiCustomer, normalizeInventoryItem } from '../../services/api';
+import { createApiRecord } from '../../services/apiRecords';
+import { readDemoJson, writeDemoJson } from '../../services/demoStorage';
+import { showError, showSuccess } from '../../utils/toast';
+import CustomerQuickCreateModal from '../customers/CustomerQuickCreateModal';
+
+const money = (value) => new Intl.NumberFormat('en-IN', {
+  style: 'currency',
+  currency: 'INR',
+  maximumFractionDigits: 2,
+}).format(Number(value) || 0);
+
+const getDateInputValue = (date) => {
+  const localDate = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  return localDate.toISOString().slice(0, 10);
+};
+
+const getCustomerId = (customer) => customer.id || customer._id || customer.customer_id || customer.email;
+const getCustomerName = (customer) => customer.name || customer.full_name || customer.fullName || customer.customer_name || customer.email || 'Customer';
+const getCustomerCompany = (customer) => customer.company || customer.company_name || customer.companyName || '';
+
+function createInvoiceLine() {
+  return { key: `invoice-item-${Date.now()}-${Math.random()}`, description: '', quantity: '1', rate: '' };
+}
+
+function getInvoiceBranchPrefix(branch) {
+  const normalizedBranch = String(branch || '').toLowerCase();
+  if (normalizedBranch.includes('kphb')) return 'KPHB';
+  if (normalizedBranch.includes('nanakramguda') || normalizedBranch === 'nng') return 'NNG';
+  if (normalizedBranch.includes('jubilee') || normalizedBranch === 'jbls') return 'JBLS';
+  if (normalizedBranch.includes('kokapet') || normalizedBranch === 'kkp') return 'KKP';
+  return normalizedBranch.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').toUpperCase() || 'INV';
+}
+
+function getInitialInvoiceBranch(user) {
+  const isSuperAdmin = String(user.role || '').toLowerCase() === 'super_admin';
+  const userBranch = String(user.branch || '').trim();
+  const matchedBranch = BRANCHES.find((branch) => branch.toLowerCase() === userBranch.toLowerCase());
+  if (matchedBranch) return matchedBranch;
+  return isSuperAdmin ? 'Nanakramguda' : userBranch || BRANCHES[0];
+}
+
+function getLocalInvoiceNumber(branch) {
+  const prefix = getInvoiceBranchPrefix(branch);
+  const invoices = readDemoJson('nanospace-records:/finance');
+  const sequencePattern = new RegExp(`^${prefix}-INV-(\\d+)$`, 'i');
+  const latest = (Array.isArray(invoices) ? invoices : []).reduce((max, invoice) => {
+    const number = invoice.invoice_number || invoice.id || invoice._recordId || '';
+    const match = String(number).match(sequencePattern);
+    return match ? Math.max(max, Number(match[1])) : max;
+  }, 0);
+  return `${prefix}-INV-${String(latest + 1).padStart(2, '0')}`;
+}
+
+export default function InvoiceBuilder({ user }) {
+  const router = useRouter();
+  const isSuperAdmin = String(user.role || '').toLowerCase() === 'super_admin';
+  const canCreateCustomers = ['super_admin', 'branch_admin', 'reception_admin'].includes(String(user.role || '').toLowerCase());
+  const [customers, setCustomers] = useState(() => isApiEnabled
+    ? []
+    : demoCustomers.map((customer) => ({ ...customer, id: getCustomerId(customer) })));
+  const [customerQuickCreateOpen, setCustomerQuickCreateOpen] = useState(false);
+  const [customersLoading, setCustomersLoading] = useState(isApiEnabled);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState(null);
+  const [invoiceNumber, setInvoiceNumber] = useState(() => isApiEnabled
+    ? ''
+    : `${getInvoiceBranchPrefix(getInitialInvoiceBranch(user))}-INV-01`);
+  const [errors, setErrors] = useState({});
+  const [items, setItems] = useState([createInvoiceLine()]);
+  const [inventoryItems, setInventoryItems] = useState(() => isApiEnabled
+    ? []
+    : demoInventory.map(normalizeInventoryItem).filter((item) => item?.status === 'Active'));
+  const [inventorySearch, setInventorySearch] = useState('');
+  const [pendingProducts, setPendingProducts] = useState([]);
+  const [productPickerOpen, setProductPickerOpen] = useState(false);
+  const [multipleSelect, setMultipleSelect] = useState(true);
+  const [inventorySort, setInventorySort] = useState('id');
+  const [activeInvoiceItemKey, setActiveInvoiceItemKey] = useState(null);
+  const [paymentMode, setPaymentMode] = useState('unpaid');
+  const [paymentAmount, setPaymentAmount] = useState('');
+  const [form, setForm] = useState(() => {
+    const today = new Date();
+    const due = new Date(today);
+    due.setDate(due.getDate() + 7);
+    return {
+      customerId: '',
+      date: getDateInputValue(today),
+      dueDate: getDateInputValue(due),
+      paymentTerms: 'Due on Receipt',
+      branch: getInitialInvoiceBranch(user),
+      notes: '',
+    };
+  });
+
+  const branchOptions = isSuperAdmin
+    ? BRANCHES
+    : [getInitialInvoiceBranch(user)];
+  const selectedCustomer = customers.find((customer) => String(getCustomerId(customer)) === String(form.customerId));
+  const subtotal = useMemo(() => Number(items.reduce((sum, item) =>
+    sum + (Number(item.quantity) || 0) * (Number(item.rate) || 0), 0).toFixed(2)), [items]);
+  const tax = Number((subtotal * 0.18).toFixed(2));
+  const total = Number((subtotal + tax).toFixed(2));
+  const paidAmount = paymentMode === 'paid'
+    ? total
+    : paymentMode === 'partial'
+      ? Math.min(total, Math.max(0, Number(paymentAmount) || 0))
+      : 0;
+  const filteredInventory = inventoryItems.filter((item) =>
+    item.status === 'Active'
+    && `${item.name || ''} ${item.id} ${item.description || ''}`.toLowerCase().includes(inventorySearch.toLowerCase())
+  );
+  const sortedInventory = [...filteredInventory].sort((first, second) => {
+    if (inventorySort === 'name') return String(first.name || '').localeCompare(String(second.name || ''));
+    if (inventorySort === 'rate') return Number(first.rate) - Number(second.rate);
+    return String(first.id).localeCompare(String(second.id));
+  });
+
+  useEffect(() => {
+    let active = true;
+    if (!isApiEnabled) {
+      Promise.resolve().then(() => {
+        if (active) setInvoiceNumber(getLocalInvoiceNumber(form.branch));
+      });
+      return () => { active = false; };
+    }
+
+    api.invoices.nextNumber({ branch: form.branch })
+      .then((response) => {
+        if (active) {
+          const number = response?.data?.invoiceNumber || response?.invoiceNumber;
+          if (number) setInvoiceNumber(number);
+        }
+      })
+      .catch((error) => {
+        console.error('Could not load the next invoice number:', error);
+        if (active) setNotice({ color: 'danger', text: getApiErrorMessage(error, 'Invoice number could not be generated for this branch.') });
+      });
+
+    return () => { active = false; };
+  }, [form.branch]);
+
+  useEffect(() => {
+    let active = true;
+    if (!isApiEnabled) return undefined;
+
+    api.customers.list()
+      .then((response) => {
+        if (active) {
+          const loadedCustomers = getApiCollection(response).map(normalizeApiCustomer);
+          setCustomers((current) => [
+            ...current.filter((item) => !loadedCustomers.some((loaded) =>
+              String(getCustomerId(loaded)) === String(getCustomerId(item))
+            )),
+            ...loadedCustomers,
+          ]);
+        }
+      })
+      .catch((error) => {
+        console.error('Could not load invoice customers:', error);
+        if (active) setNotice({ color: 'danger', text: getApiErrorMessage(error, 'Customers could not be loaded for the invoice.') });
+      })
+      .finally(() => { if (active) setCustomersLoading(false); });
+
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (!isApiEnabled) return undefined;
+
+    api.inventory.list()
+      .then((response) => {
+        if (active) {
+          setInventoryItems(getApiCollection(response)
+            .map(normalizeInventoryItem)
+            .filter((item) => item?.status === 'Active'));
+        }
+      })
+      .catch((error) => {
+        console.error('Could not load invoice inventory:', error);
+        if (active) setNotice({ color: 'danger', text: getApiErrorMessage(error, 'Products could not be loaded for the invoice.') });
+      });
+
+    return () => { active = false; };
+  }, []);
+
+  const updateForm = (key, value) => {
+    setForm((current) => ({ ...current, [key]: value }));
+    if (errors[key]) setErrors((current) => ({ ...current, [key]: null }));
+  };
+
+  const updateItem = (key, field, value) => {
+    setItems((current) => current.map((item) => item.key === key ? { ...item, [field]: value } : item));
+    if (errors.item || errors.quantity) {
+      setErrors((current) => ({ ...current, item: null, quantity: null }));
+    }
+  };
+
+  const openProductPicker = (item) => {
+    setActiveInvoiceItemKey(item.key);
+    setPendingProducts(item.productId
+      ? inventoryItems.filter((product) => String(product.id) === String(item.productId))
+      : []);
+    setInventorySearch('');
+    setProductPickerOpen(true);
+  };
+
+  const toggleProductSelection = (product) => {
+    setPendingProducts((current) => {
+      const alreadySelected = current.some((item) => String(item.id) === String(product.id));
+      if (alreadySelected) return current.filter((item) => String(item.id) !== String(product.id));
+      return multipleSelect ? [...current, product] : [product];
+    });
+  };
+
+  const addSelectedProducts = () => {
+    if (!pendingProducts.length) return;
+    const selectedLines = pendingProducts.map((product, index) => ({
+      key: index === 0 ? activeInvoiceItemKey : createInvoiceLine().key,
+      productId: product.id,
+      description: [product.name, product.description && product.description !== product.name ? product.description : ''].filter(Boolean).join(' — ')
+        || product.description
+        || product.name
+        || '',
+      quantity: '1',
+      rate: String(product.rate),
+    }));
+    setItems((current) => {
+      const targetIndex = current.findIndex((item) => item.key === activeInvoiceItemKey);
+      if (targetIndex < 0) return current;
+
+      const target = current[targetIndex];
+      selectedLines[0].quantity = target.quantity;
+      const next = [...current];
+      next.splice(targetIndex, 1, ...selectedLines);
+      return next;
+    });
+    setErrors((current) => ({ ...current, item: null, quantity: null, rate: null }));
+    setProductPickerOpen(false);
+  };
+
+  const saveInvoice = async (event) => {
+    event.preventDefault();
+    const nextErrors = {};
+    if (!selectedCustomer) nextErrors.customerId = 'Select a customer for this invoice.';
+    if (!form.date) nextErrors.date = 'Enter the invoice date.';
+    if (!form.dueDate) nextErrors.dueDate = 'Enter the due date.';
+    if (form.date && form.dueDate && form.dueDate < form.date) nextErrors.dueDate = 'Due date cannot be before the invoice date.';
+    if (items.some((item) => !item.productId)) nextErrors.item = 'Select a product for every invoice line.';
+    if (items.some((item) => !Number.isFinite(Number(item.quantity)) || Number(item.quantity) <= 0)) nextErrors.quantity = 'Enter a quantity greater than zero for every item.';
+    if (total <= 0) nextErrors.item = 'Invoice total must be greater than zero.';
+    if (paymentMode === 'partial' && (paidAmount <= 0 || paidAmount >= total)) {
+      nextErrors.paymentAmount = 'Enter a payment amount less than the invoice total.';
+    }
+
+    if (Object.keys(nextErrors).length) {
+      setErrors(nextErrors);
+      return;
+    }
+    setErrors({});
+    setSaving(true);
+
+    const notes = [
+      `Payment terms: ${form.paymentTerms}`,
+      form.notes.trim(),
+    ].filter(Boolean).join('\n\n');
+    const record = {
+      customerId: getCustomerId(selectedCustomer),
+      customer: getCustomerName(selectedCustomer),
+      branch: form.branch,
+      date: form.date,
+      dueDate: form.dueDate,
+      subtotal,
+      taxAmount: tax,
+      totalAmount: total,
+      paidAmount,
+      status: paidAmount >= total ? 'PAID' : 'PENDING',
+      items: items.map((item) => ({
+        inventoryItemId: item.productId,
+        quantity: Number(item.quantity),
+      })),
+      notes,
+    };
+
+    try {
+      let createdInvoice;
+      let emailStatus = 'not_sent';
+      if (isApiEnabled) {
+        createdInvoice = await createApiRecord('/finance', record);
+        emailStatus = createdInvoice?.emailStatus || 'no_email';
+      } else {
+        const invoiceNumber = getLocalInvoiceNumber(form.branch);
+        setInvoiceNumber(invoiceNumber);
+        const localInvoice = {
+          ...record,
+          id: invoiceNumber,
+          invoice_number: invoiceNumber,
+          _recordId: invoiceNumber,
+          date: record.date,
+          due_date: record.dueDate,
+          total_amount: total,
+          paid_amount: paidAmount,
+          customer_name: record.customer,
+          amount: money(total),
+        };
+        const storedInvoices = readDemoJson('nanospace-records:/finance');
+        writeDemoJson('nanospace-records:/finance', [localInvoice, ...(Array.isArray(storedInvoices) ? storedInvoices : [])]);
+        createdInvoice = localInvoice;
+      }
+
+      const assignedNumber = createdInvoice?.invoice_number || createdInvoice?.id || invoiceNumber;
+      showSuccess(`Invoice ${assignedNumber} created successfully.`);
+      if (emailStatus === 'sent') {
+        showSuccess(`Invoice emailed to ${selectedCustomer.email}.`);
+      } else if (emailStatus === 'failed') {
+        showError(`Invoice ${assignedNumber} was created, but could not be emailed. Check the backend SMTP settings.`);
+      } else if (emailStatus === 'no_email') {
+        showError('Invoice was created, but the selected customer has no deliverable email address.');
+      } else {
+        showError('Invoice was created locally. Email delivery requires API mode and configured backend SMTP settings.');
+      }
+      await router.push('/finance');
+    } catch (error) {
+      console.error('Could not create invoice:', error);
+      const message = getApiErrorMessage(error, 'Invoice could not be created.');
+      setNotice({ color: 'danger', text: message });
+      showError(message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="quotation-builder invoice-builder">
+      <div className="quote-editor-header">
+        <div className="quote-editor-title">
+          <Button color="light" className="quotation-back-button" onClick={() => router.push('/finance')} aria-label="Back to invoices">
+            <FiArrowLeft />
+          </Button>
+          <div><h2>Create Invoice</h2><span>Prepare an invoice for your customer</span></div>
+        </div>
+        <span className="quote-editor-section-label">Invoice Entry</span>
+      </div>
+
+      {notice && <Alert color={notice.color} toggle={() => setNotice(null)}>{notice.text}</Alert>}
+
+      <Form onSubmit={saveInvoice} noValidate>
+        <div className="quote-editor">
+          <section className="quote-info-panel">
+            <Row className="g-2">
+              <Col md="6" xl="4">
+                <FormGroup>
+                  <Label for="invoice-route-customer">Customer <span className="text-danger">*</span></Label>
+                  <Input
+                    id="invoice-route-customer"
+                    type="select"
+                    value={form.customerId}
+                    invalid={Boolean(errors.customerId)}
+                    disabled={customersLoading}
+                    onChange={(event) => updateForm('customerId', event.target.value)}
+                  >
+                    <option value="">{customersLoading ? 'Loading customers...' : 'Choose a customer...'}</option>
+                    {customers.map((customer) => (
+                      <option key={getCustomerId(customer)} value={getCustomerId(customer)}>
+                        {getCustomerName(customer)}{getCustomerCompany(customer) ? ` — ${getCustomerCompany(customer)}` : ''}
+                      </option>
+                    ))}
+                  </Input>
+                  {canCreateCustomers && (
+                    <Button
+                      type="button"
+                      color="link"
+                      size="sm"
+                      className="p-0 mt-1"
+                      disabled={customersLoading}
+                      onClick={() => setCustomerQuickCreateOpen(true)}
+                    >
+                      <FiPlus className="me-1" />Add customer
+                    </Button>
+                  )}
+                  {errors.customerId && <FormFeedback>{errors.customerId}</FormFeedback>}
+                </FormGroup>
+              </Col>
+              <Col md="3" xl="2">
+                <FormGroup><Label for="invoice-route-number">Invoice #</Label><Input id="invoice-route-number" value={invoiceNumber || 'Generating...'} readOnly /></FormGroup>
+              </Col>
+              <Col md="3" xl="2">
+                <FormGroup>
+                  <Label for="invoice-route-date">Invoice date</Label>
+                  <Input id="invoice-route-date" type="date" value={form.date} invalid={Boolean(errors.date)} onChange={(event) => updateForm('date', event.target.value)} />
+                  {errors.date && <FormFeedback>{errors.date}</FormFeedback>}
+                </FormGroup>
+              </Col>
+              <Col md="3" xl="2">
+                <FormGroup>
+                  <Label for="invoice-route-due-date">Due date</Label>
+                  <Input id="invoice-route-due-date" type="date" value={form.dueDate} invalid={Boolean(errors.dueDate)} onChange={(event) => updateForm('dueDate', event.target.value)} />
+                  {errors.dueDate && <FormFeedback>{errors.dueDate}</FormFeedback>}
+                </FormGroup>
+              </Col>
+              <Col md="3" xl="2">
+                <FormGroup><Label>Salesperson</Label><Input value={user.name || user.fullName || user.email || 'NanoSpace team'} readOnly /></FormGroup>
+              </Col>
+              <Col md="3" xl="2">
+                <FormGroup>
+                  <Label for="invoice-route-branch">Branch</Label>
+                  <Input id="invoice-route-branch" type="select" value={form.branch} disabled={!isSuperAdmin} onChange={(event) => updateForm('branch', event.target.value)}>
+                    {branchOptions.map((branch) => <option key={branch}>{branch}</option>)}
+                  </Input>
+                </FormGroup>
+              </Col>
+              <Col md="3" xl="2">
+                <FormGroup><Label>Currency</Label><Input value="INR (₹)" readOnly /></FormGroup>
+              </Col>
+              <Col md="3" xl="2">
+                <FormGroup>
+                  <Label for="invoice-route-terms">Payment terms</Label>
+                  <Input id="invoice-route-terms" type="select" value={form.paymentTerms} onChange={(event) => updateForm('paymentTerms', event.target.value)}>
+                    {['Due on Receipt', 'Cash', 'Net 15', 'Net 30', 'Net 45', 'Net 60'].map((term) => <option key={term}>{term}</option>)}
+                  </Input>
+                </FormGroup>
+              </Col>
+              <Col xs="12">
+                <FormGroup className="mb-1">
+                  <Label for="invoice-route-notes">Notes</Label>
+                  <Input id="invoice-route-notes" type="textarea" rows="2" value={form.notes} placeholder="Optional notes for your customer..." onChange={(event) => updateForm('notes', event.target.value)} />
+                </FormGroup>
+              </Col>
+            </Row>
+          </section>
+
+          <section className="quote-lines-section">
+            <div className="quote-entry-lines">
+              <div className="table-responsive">
+                <table className="table align-middle mb-0">
+                  <colgroup>
+                    <col className="quote-col-number" />
+                    <col className="quote-col-product" />
+                    <col className="quote-col-quantity" />
+                    <col className="quote-col-price" />
+                    <col className="quote-col-total" />
+                    <col className="quote-col-action" />
+                  </colgroup>
+                  <thead>
+                    <tr><th>#</th><th>Product / description</th><th className="text-center">Quantity</th><th className="text-end">Unit price</th><th className="text-end">Line total</th><th aria-label="Actions" /></tr>
+                  </thead>
+                  <tbody>
+                    {items.map((item, index) => (
+                      <tr key={item.key}>
+                        <td>{index + 1}</td>
+                        <td>
+                          {item.productId ? (
+                            <>
+                              <strong>{item.description}</strong>
+                              <Button type="button" color="light" className="quote-add-line invoice-select-product" onClick={() => openProductPicker(item)}>
+                                <FiPlus /> Change product
+                              </Button>
+                            </>
+                          ) : (
+                            <Button type="button" color="light" className="quote-add-line invoice-select-product" onClick={() => openProductPicker(item)}>
+                              <FiPlus /> Select product
+                            </Button>
+                          )}
+                        </td>
+                        <td className="text-center">
+                          <Input type="number" min="0.01" step="any" value={item.quantity} invalid={Boolean(errors.quantity)} aria-label={`Quantity for invoice item ${index + 1}`} onChange={(event) => updateItem(item.key, 'quantity', event.target.value)} />
+                        </td>
+                        <td className="text-end">{money(item.rate)}</td>
+                        <td className="text-end"><strong>{money((Number(item.quantity) || 0) * (Number(item.rate) || 0))}</strong></td>
+                        <td>
+                          <Button type="button" color="link" className="quote-entry-remove" aria-label={`Remove invoice item ${index + 1}`} disabled={items.length === 1} onClick={() => setItems((current) => current.filter((entry) => entry.key !== item.key))}>
+                            <FiTrash2 />
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <Button color="light" className="quote-add-line" type="button" onClick={() => {
+              const newLine = createInvoiceLine();
+              setItems((current) => [...current, newLine]);
+            }}>
+              <FiPlus /> Add line
+            </Button>
+            {(errors.item || errors.quantity) && <div className="invoice-builder-error">{errors.item || errors.quantity}</div>}
+          </section>
+
+          <section className="quote-bottom-panel">
+            <div className="quote-terms-fields invoice-builder-payment">
+              <fieldset className="invoice-payment-status">
+                <legend>Payment status</legend>
+                {[
+                  ['unpaid', 'Unpaid'],
+                  ['partial', 'Partially paid'],
+                  ['paid', 'Paid'],
+                ].map(([value, label]) => (
+                  <label key={value} className={paymentMode === value ? 'is-selected' : ''}>
+                    <Input
+                      type="radio"
+                      name="invoice-payment-status"
+                      value={value}
+                      checked={paymentMode === value}
+                      onChange={() => {
+                        setPaymentMode(value);
+                        setErrors((current) => ({ ...current, paymentAmount: null }));
+                      }}
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </fieldset>
+              {paymentMode === 'partial' && (
+                <FormGroup>
+                  <Label for="invoice-route-payment-amount">Payment received</Label>
+                  <Input id="invoice-route-payment-amount" type="number" min="0.01" max={total} step="0.01" value={paymentAmount} invalid={Boolean(errors.paymentAmount)} onChange={(event) => { setPaymentAmount(event.target.value); setErrors((current) => ({ ...current, paymentAmount: null })); }} />
+                  {errors.paymentAmount && <FormFeedback>{errors.paymentAmount}</FormFeedback>}
+                </FormGroup>
+              )}
+              {selectedCustomer && <div className="invoice-builder-customer-note"><strong>{getCustomerName(selectedCustomer)}</strong><span>{[getCustomerCompany(selectedCustomer), selectedCustomer.email, selectedCustomer.phone].filter(Boolean).join(' · ')}</span></div>}
+            </div>
+            <div className="quote-total-panel">
+              <div><span>Subtotal</span><strong>{money(subtotal)}</strong></div>
+              <div><span>GST (18%)</span><strong>{money(tax)}</strong></div>
+              <div className="quote-total-grand"><span>Total</span><strong>{money(total)}</strong></div>
+              <div><span>Payment received</span><strong>{money(paidAmount)}</strong></div>
+              <div><span>Balance due</span><strong>{money(Math.max(0, total - paidAmount))}</strong></div>
+            </div>
+          </section>
+
+          <footer className="quote-action-footer">
+            <Button color="light" type="button" onClick={() => router.push('/finance')}>Cancel</Button>
+            <Button color="primary" className="btn-primary-custom" type="submit" disabled={saving || customersLoading}>
+              {saving ? <><Spinner size="sm" /> Creating invoice...</> : <><FiPlus /> Create invoice</>}
+            </Button>
+          </footer>
+        </div>
+      </Form>
+      <CustomerQuickCreateModal
+        key={`${customerQuickCreateOpen}-${form.branch}`}
+        isOpen={customerQuickCreateOpen}
+        onClose={() => setCustomerQuickCreateOpen(false)}
+        user={user}
+        branch={form.branch}
+        onCreated={(customer) => {
+          setCustomers((current) => [customer, ...current.filter((item) =>
+            String(getCustomerId(item)) !== String(getCustomerId(customer))
+          )]);
+          updateForm('customerId', String(getCustomerId(customer)));
+        }}
+      />
+      <Modal
+        isOpen={productPickerOpen}
+        toggle={() => setProductPickerOpen(false)}
+        centered
+        size="xl"
+        className="quotation-product-picker"
+      >
+        <ModalHeader toggle={() => setProductPickerOpen(false)}>
+          <div className="product-picker-heading">
+            <strong>Select product</strong>
+            <a href="/inventory" target="_blank" rel="noreferrer" className="product-picker-create">
+              <FiPlus /> Create new item
+            </a>
+            <label className="product-picker-multiple">
+              <Input
+                type="checkbox"
+                checked={multipleSelect}
+                onChange={(event) => {
+                  const enabled = event.target.checked;
+                  setMultipleSelect(enabled);
+                  if (!enabled) setPendingProducts((current) => current.slice(0, 1));
+                }}
+              />
+              Multiple select
+            </label>
+          </div>
+          <span className="product-picker-shortcuts">Select products, then confirm to add them to the invoice.</span>
+        </ModalHeader>
+        <ModalBody>
+          <div className="product-picker-table">
+            <table className="table mb-0">
+              <thead>
+                <tr><th>Product code</th><th>Product name</th><th>Available qty</th><th>Average</th><th>Selling price</th><th>Action</th></tr>
+              </thead>
+              <tbody>
+                {sortedInventory.map((product) => {
+                  const isSelected = pendingProducts.some((item) => String(item.id) === String(product.id));
+                  const available = product.quantity ?? product.availableQuantity ?? product.available_quantity ?? product.stock;
+                  const average = product.averageRate ?? product.average_rate ?? product.averagePrice ?? product.average_price ?? product.costPrice ?? product.cost_price;
+                  return (
+                    <tr key={product.id} className={isSelected ? 'is-selected' : ''}>
+                      <td className="product-picker-code">{product.id}</td>
+                      <td><strong>{product.name || product.description || 'Product'}</strong><small>{product.description || product.unit}</small></td>
+                      <td>{available == null ? '—' : `${available} ${product.unit || ''}`}</td>
+                      <td>{average == null ? '—' : money(average)}</td>
+                      <td>{money(product.rate)}</td>
+                      <td>
+                        <label className="product-picker-select">
+                          <Input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleProductSelection(product)}
+                            aria-label={`${isSelected ? 'Remove' : 'Select'} ${product.name || 'product'}`}
+                          />
+                          <span>{isSelected ? 'Selected' : 'Select'}</span>
+                        </label>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {!sortedInventory.length && (
+                  <tr><td colSpan="6" className="product-picker-empty">
+                    {inventoryItems.length ? 'No active products match your search.' : 'No active products are available.'}
+                  </td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </ModalBody>
+        <ModalFooter>
+          <div className="product-picker-find">
+            <Label for="invoice-product-picker-search">Find</Label>
+            <div className="product-picker-search">
+              <FiSearch aria-hidden="true" />
+              <Input
+                id="invoice-product-picker-search"
+                autoFocus
+                value={inventorySearch}
+                onChange={(event) => setInventorySearch(event.target.value)}
+                placeholder="Search products..."
+              />
+            </div>
+          </div>
+          <div className="product-picker-footer-actions">
+            <label htmlFor="invoice-product-picker-sort">Sort by</label>
+            <Input id="invoice-product-picker-sort" type="select" value={inventorySort} onChange={(event) => setInventorySort(event.target.value)}>
+              <option value="id">Product code</option>
+              <option value="name">Product name</option>
+              <option value="rate">Selling price</option>
+            </Input>
+            <span className="product-picker-count">{pendingProducts.length} selected</span>
+            <Button type="button" color="primary" className="btn-primary-custom" onClick={addSelectedProducts} disabled={!pendingProducts.length}>OK</Button>
+            <Button type="button" color="light" onClick={() => setProductPickerOpen(false)}>Cancel</Button>
+          </div>
+        </ModalFooter>
+      </Modal>
+    </div>
+  );
+}

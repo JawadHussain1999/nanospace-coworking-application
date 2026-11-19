@@ -209,11 +209,19 @@ CREATE TABLE IF NOT EXISTS quotations (
   valid_until DATE,
   status VARCHAR(30) NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT','SENT','ACCEPTED','REJECTED','EXPIRED')),
   notes TEXT,
+  reference_number VARCHAR(120),
+  subject VARCHAR(240),
+  payment_terms VARCHAR(60),
+  terms_and_conditions TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ALTER TABLE quotations ADD COLUMN IF NOT EXISTS tax_rate NUMERIC(5,2) NOT NULL DEFAULT 18;
 ALTER TABLE quotations ADD COLUMN IF NOT EXISTS tax_mode VARCHAR(20) NOT NULL DEFAULT 'CGST_SGST';
+ALTER TABLE quotations ADD COLUMN IF NOT EXISTS reference_number VARCHAR(120);
+ALTER TABLE quotations ADD COLUMN IF NOT EXISTS subject VARCHAR(240);
+ALTER TABLE quotations ADD COLUMN IF NOT EXISTS payment_terms VARCHAR(60);
+ALTER TABLE quotations ADD COLUMN IF NOT EXISTS terms_and_conditions TEXT;
 CREATE INDEX IF NOT EXISTS idx_quotations_branch_status ON quotations(branch_id, status);
 
 CREATE TABLE IF NOT EXISTS complaints (
@@ -342,6 +350,7 @@ CREATE TABLE IF NOT EXISTS invoices (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS items JSONB NOT NULL DEFAULT '[]'::jsonb;
 CREATE INDEX IF NOT EXISTS idx_invoices_customer ON invoices(customer_id);
 CREATE INDEX IF NOT EXISTS idx_invoices_branch ON invoices(branch_id);
 

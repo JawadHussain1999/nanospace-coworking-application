@@ -147,7 +147,7 @@ function RoomFurniture({ space, width, height, color }) {
   );
 }
 
-function FloorObject({ object, editable, selected, transformable = selected, objects = [], bookingSpace, bookingMode, bookingCategory, onSpaceSelect, onMove, onResize, onSelect, onAlignmentGuide }) {
+function FloorObject({ object, editable, selected, selectedBookingSpace = false, transformable = selected, objects = [], bookingSpace, bookingMode, bookingCategory, requestedSeatCount = 1, onSpaceSelect, onMove, onResize, onSelect, onAlignmentGuide }) {
   const objectRef = useRef(null);
   const transformerRef = useRef(null);
   useEffect(() => {
@@ -165,6 +165,14 @@ function FloorObject({ object, editable, selected, transformable = selected, obj
   };
   const bookingStatus = bookingSpace?.status;
   const canBookSpace = bookingSpace && isWorkspaceInBookingCategory(bookingSpace, bookingCategory);
+  const requiredBookingCapacity = /CONFERENCE|MEETING|BOARDROOM/i.test(String(bookingSpace?.type || ''))
+    ? Number(bookingSpace?.capacity) || 1
+    : requestedSeatCount;
+  const canSelectBookingSpace = Boolean(
+    canBookSpace &&
+    bookingStatus === 'Available' &&
+    Number(bookingSpace.availableCapacity) >= requiredBookingCapacity
+  );
   const fill = bookingSpace
     ? bookingStatus === 'Available' ? '#dcfce7' : '#fee2e2'
     : ['wall', 'external_wall', 'internal_wall'].includes(object.type)
@@ -180,16 +188,16 @@ function FloorObject({ object, editable, selected, transformable = selected, obj
       y={object.y}
       rotation={object.rotation || 0}
       draggable={editable}
-      listening={editable || Boolean(canBookSpace && bookingMode)}
+      listening={editable || Boolean(canSelectBookingSpace && bookingMode)}
       onClick={(event) => {
         event.cancelBubble = true;
         if (editable) onSelect(object.id, event.evt?.shiftKey || event.evt?.ctrlKey || event.evt?.metaKey);
-        else if (canBookSpace && bookingMode) onSpaceSelect?.(bookingSpace);
+        else if (canSelectBookingSpace && bookingMode) onSpaceSelect?.(bookingSpace);
       }}
       onTap={(event) => {
         event.cancelBubble = true;
         if (editable) onSelect(object.id);
-        else if (canBookSpace && bookingMode) onSpaceSelect?.(bookingSpace);
+        else if (canSelectBookingSpace && bookingMode) onSpaceSelect?.(bookingSpace);
       }}
       onDragStart={(event) => {
         const additive = event.evt?.shiftKey || event.evt?.ctrlKey || event.evt?.metaKey;
@@ -277,7 +285,7 @@ function FloorObject({ object, editable, selected, transformable = selected, obj
       }}
       onMouseEnter={(event) => {
         if (editable) event.target.getStage().container().style.cursor = 'move';
-        else if (canBookSpace) event.target.getStage().container().style.cursor = bookingSpace.status === 'Available' ? 'pointer' : 'not-allowed';
+        else if (canBookSpace) event.target.getStage().container().style.cursor = canSelectBookingSpace ? 'pointer' : 'not-allowed';
       }}
       onMouseLeave={(event) => {
         event.target.getStage().container().style.cursor = 'default';
@@ -497,6 +505,48 @@ function FloorObject({ object, editable, selected, transformable = selected, obj
           listening={false}
         />
       )}
+      {bookingMode && canSelectBookingSpace && (
+        <Rect
+          width={object.width}
+          height={object.height}
+          fill="#ffffff"
+          opacity={0.001}
+          onClick={(event) => {
+            event.cancelBubble = true;
+            onSpaceSelect?.(bookingSpace);
+          }}
+          onTap={(event) => {
+            event.cancelBubble = true;
+            onSpaceSelect?.(bookingSpace);
+          }}
+        />
+      )}
+      {selectedBookingSpace && (
+        <>
+          <Rect
+            width={object.width}
+            height={object.height}
+            fill="transparent"
+            stroke="#2563eb"
+            strokeWidth={4}
+            listening={false}
+          />
+          <Group x={object.width - 92} y={5} listening={false}>
+            <Rect width={86} height={20} cornerRadius={4} fill="#2563eb" />
+            <Text
+              x={4}
+              y={5}
+              width={78}
+              text="SELECTED"
+              align="center"
+              fontFamily="Arial"
+              fontSize={9}
+              fontStyle="bold"
+              fill="#ffffff"
+            />
+          </Group>
+        </>
+      )}
     </Group>
     {transformable && editable && selected && (
       <Transformer
@@ -535,8 +585,14 @@ function WorkspaceRoom({
   const height = Math.max(190, Number(space.layoutHeight) || 220);
   const canSelect = !bookingMode || (
     isWorkspaceInBookingCategory(space, bookingCategory) &&
-    space.status === 'Available' && space.availableCapacity >= requestedSeatCount
+    space.status === 'Available' &&
+    Number(space.availableCapacity) >= (
+      /CONFERENCE|MEETING|BOARDROOM/i.test(String(space.type || ''))
+        ? Number(space.capacity) || 1
+        : requestedSeatCount
+    )
   );
+  const isSelected = selected;
   const doorGap = 54;
   const doorY = height;
   const doorX = width - 58;
@@ -638,6 +694,38 @@ function WorkspaceRoom({
         listening={false}
       />
       <Rect x={width - 17} y={8} width={9} height={9} cornerRadius={5} fill={canSelect ? status.seat : '#a9b2bf'} listening={false} />
+      {!layoutEditable && canSelect && (
+        <Rect
+          width={width}
+          height={height}
+          fill="#ffffff"
+          opacity={0.001}
+          onClick={(event) => {
+            event.cancelBubble = true;
+            onSelect();
+          }}
+          onTap={(event) => {
+            event.cancelBubble = true;
+            onSelect();
+          }}
+        />
+      )}
+      {isSelected && (
+        <Group x={width - 92} y={8} listening={false}>
+          <Rect width={86} height={20} cornerRadius={4} fill="#2563eb" />
+          <Text
+            x={4}
+            y={5}
+            width={78}
+            text="SELECTED"
+            align="center"
+            fontFamily="Arial"
+            fontSize={9}
+            fontStyle="bold"
+            fill="#ffffff"
+          />
+        </Group>
+      )}
     </Group>
   );
 }
@@ -664,7 +752,7 @@ function isWorkspaceInBookingCategory(space, category) {
   if (!category) return true;
   const type = String(space?.type || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   const matches = {
-    hot: /HOTDESK|FLEX|OPEN.?DESK/.test(type),
+    hot: /HOTDESK|HOTSEAT|FLEX|OPEN.?DESK/.test(type),
     dedicated: /DEDICATED/.test(type),
     office: /PRIVATE.?CABIN|CABIN|OFFICE/.test(type),
     meeting: /CONFERENCE|MEETING|BOARDROOM/.test(type),
@@ -828,7 +916,9 @@ export default function KonvaFloorCanvas({
             <WorkspaceRoom
               key={space.id}
               space={space}
-              selected={String(selectedSpaceId || '') === String(space.id)}
+              selected={[space.id, space.dbId, space.code].some(
+                (id) => String(id || '') === String(selectedSpaceId || '')
+              )}
               bookingMode={bookingMode}
               bookingCategory={bookingCategory}
               layoutEditable={layoutEditable}
@@ -845,10 +935,14 @@ export default function KonvaFloorCanvas({
               object={object}
               editable={layoutEditable}
               selected={selectedLayoutObjectIds.map(String).includes(String(object.id)) || String(selectedLayoutObjectId) === String(object.id)}
+              selectedBookingSpace={[layoutSpacesByObjectId[object.id]?.id, layoutSpacesByObjectId[object.id]?.dbId, layoutSpacesByObjectId[object.id]?.code].some(
+                (id) => String(id || '') === String(selectedSpaceId || '')
+              )}
               transformable={String(selectedLayoutObjectId) === String(object.id)}
               objects={layoutObjects}
               bookingMode={bookingMode}
               bookingCategory={bookingCategory}
+              requestedSeatCount={requestedSeatCount}
               bookingSpace={layoutSpacesByObjectId[object.id]}
               onSpaceSelect={onSelectSpace}
               onSelect={onSelectLayoutObject}

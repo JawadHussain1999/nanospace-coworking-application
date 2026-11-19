@@ -6,7 +6,7 @@ const COLORS = ['#3b82f6', '#8b5cf6', '#10b981', '#f59e0b', '#ec4899', '#06b6d4'
 const CustomBarTooltip = ({ active, payload, label }) => {
   if (active && payload && payload.length) {
     return (
-      <div style={{
+      <div className="booking-chart-tooltip" style={{
         background: 'rgba(255, 255, 255, 0.95)',
         backdropFilter: 'blur(8px)',
         border: '1px solid #e2e8f0',
@@ -30,7 +30,7 @@ export default function BookingChart({ branch = "All branches", data: apiData })
     : branchRevenue.filter((entry) => branch === "All branches" || entry.branch === branch);
 
   return (
-    <div className="chart-wrap" style={{ width: '100%', height: 280 }}>
+    <div className="chart-wrap booking-chart-wrap" style={{ width: '100%', height: 280 }}>
       <ResponsiveContainer width="100%" height="100%">
         <BarChart data={data} margin={{ top: 12, right: 6, left: -16, bottom: 0 }}>
           <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />

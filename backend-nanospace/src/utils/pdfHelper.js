@@ -1,7 +1,8 @@
 const PDFDocument = require('pdfkit');
-const fs = require('fs');
 const path = require('path');
 const { getQuotationBranchDetails } = require('./quotationBranchDetails');
+
+const QUOTATION_LOGO_PATH = path.join(__dirname, '../../nanospace-quotation-logo.png');
 
 function createPdfBuffer(builder) {
   return new Promise((resolve, reject) => {
@@ -56,120 +57,56 @@ async function generateAgreementPdf(agreement) {
 }
 
 async function generateInvoicePdf(invoice) {
-  return createPdfBuffer((doc) => {
-    const money = (value) => `INR ${Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-    const date = (value) => value ? new Date(value).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }) : '—';
-    const left = 40;
-    const right = doc.page.width - 40;
-    const width = right - left;
-    const subtotal = Number(invoice.subtotal || 0);
-    const tax = Number(invoice.tax_amount || 0);
-    const total = Number(invoice.total_amount || subtotal + tax);
-    const advance = Math.min(Number(invoice.advance_amount || invoice.paid_amount || 0), total);
-    const balance = Math.max(0, total - advance);
+  const items = Array.isArray(invoice.items) && invoice.items.length
+    ? invoice.items.map((item) => ({
+      ...item,
+      unitRate: item.unitRate ?? item.unit_rate ?? item.rate,
+    }))
+    : [{
+      name: 'Coworking services',
+      unitRate: Number(invoice.subtotal || 0),
+      quantity: 1,
+      subtotal: Number(invoice.subtotal || 0),
+      taxAmount: Number(invoice.tax_amount || 0),
+      total: Number(invoice.total_amount || 0),
+      taxPercent: Number(invoice.subtotal ? invoice.tax_amount / invoice.subtotal * 100 : 18),
+      hsn_sac: '9973',
+    }];
+  const taxRate = Number(invoice.subtotal ? invoice.tax_amount / invoice.subtotal * 100 : 18);
+  const dueDate = invoice.due_date
+    ? new Date(invoice.due_date).toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'Asia/Kolkata',
+    })
+    : 'the due date shown above';
 
-    doc.lineWidth(0.7).rect(left, 38, width, doc.page.height - 78).stroke('#333333');
-    doc.rect(left, 38, width, 90).fill('#ffffff');
-
-    doc.fillColor('#ef1c2b').circle(62, 70, 8).fill();
-    doc.fillColor('#ffffff').fontSize(6).font('Helvetica-Bold').text('NS', 58, 67, { width: 8, align: 'center' });
-    doc.fillColor('#252525').fontSize(7).font('Helvetica-Bold').text('VIJAYA KRISHNA ALLIANCE', 48, 82, { width: 55, align: 'center' });
-    doc.fontSize(15).fillColor('#2430a9').text('NANO SPACE', 48, 96, { width: 85, align: 'center', characterSpacing: 1 });
-    doc.fontSize(6).fillColor('#252525').font('Helvetica').text('Co-Work Hub', 48, 112, { width: 85, align: 'center' });
-
-    doc.fontSize(7).fillColor('#252525').font('Helvetica-Bold').text('Vijaya Krishna Alliance NanoSpace', 145, 52);
-    doc.font('Helvetica').fontSize(6.5)
-      .text('Survey 27/4, Floor 3rd, Vijaya Krishna Towers', 145, 64)
-      .text('Cachibowli, Nanakramguda Village, Financial District', 145, 74)
-      .text('Hyderabad Telangana 500032', 145, 84)
-      .text('GSTIN: 36AADFN5615F1ZH', 145, 94)
-      .text('Phone: 040-48533386 · www.nanospaceindia.com', 145, 104);
-
-    doc.fontSize(20).font('Helvetica-Bold').fillColor('#252525').text('TAX INVOICE', right - 155, 65, { width: 155, align: 'right' });
-
-    let y = 128;
-    doc.rect(left, y, width, 18).fill('#f4f4f4');
-    doc.fillColor('#252525').fontSize(7).font('Helvetica-Bold').text(`Invoice No.: ${invoice.invoice_number || invoice.id || '—'}`, left + 6, y + 5);
-    doc.text(`Invoice Date: ${date(invoice.issue_date)}`, 330, y + 5);
-    doc.text(`Due Date: ${date(invoice.due_date)}`, 455, y + 5);
-
-    y += 18;
-    doc.lineWidth(0.5).rect(left, y, width / 2, 78).stroke('#333333').rect(left + width / 2, y, width / 2, 78).stroke('#333333');
-    doc.fontSize(7).font('Helvetica-Bold').text('Bill To', left + 6, y + 6);
-    doc.font('Helvetica').fontSize(7)
-      .text(invoice.customer_name || 'N/A', left + 6, y + 22)
-      .text(invoice.company_name || 'Individual', left + 6, y + 34)
-      .text(invoice.customer_address || invoice.customer_email || '—', left + 6, y + 46, { width: width / 2 - 12, height: 24 })
-      .text(`GSTIN: ${invoice.customer_gstin || '—'}`, left + 6, y + 66);
-
-    doc.font('Helvetica-Bold').text('Ship To / Service Location', left + width / 2 + 6, y + 6);
-    doc.font('Helvetica').text(invoice.branch_name || 'NanoSpace', left + width / 2 + 6, y + 22)
-      .text(invoice.branch_address || 'Hyderabad, Telangana', left + width / 2 + 6, y + 34, { width: width / 2 - 12, height: 40 });
-
-    y += 78;
-    const cols = [left, left + 24, left + 250, left + 320, left + 356, left + 390, left + 434, left + 475, right];
-    doc.rect(left, y, width, 24).fill('#eeeeee');
-    doc.strokeColor('#333333').lineWidth(0.5).rect(left, y, width, 24).stroke();
-    doc.fillColor('#252525').fontSize(6.5).font('Helvetica-Bold');
-    ['#', 'Item & Description', 'HSN/SAC', 'Qty', 'Rate', 'GST %', 'Tax', 'Amount'].forEach((label, index) => {
-      const start = cols[index];
-      if (index > 0) doc.moveTo(start, y).lineTo(start, y + 24).stroke();
-      doc.text(label, start + 3, y + 7, { width: index === 1 ? 220 : (cols[index + 1] - start - 5), align: index === 0 ? 'center' : index >= 2 ? 'right' : 'left' });
-    });
-
-    y += 24;
-    doc.rect(left, y, width, 70).stroke('#333333');
-    cols.slice(1, -1).forEach((x) => doc.moveTo(x, y).lineTo(x, y + 70).stroke());
-    doc.fillColor('#252525').font('Helvetica').fontSize(6.5);
-    doc.text('1', cols[0] + 4, y + 8, { width: 16, align: 'center' });
-    doc.text(invoice.notes || 'Coworking space membership and facility services', cols[1] + 5, y + 8, { width: 238 });
-    doc.text(invoice.hsn_sac || '9973', cols[2] + 3, y + 8, { width: 64, align: 'right' });
-    doc.text('1', cols[3] + 3, y + 8, { width: 32, align: 'right' });
-    doc.text(money(subtotal), cols[4] + 3, y + 8, { width: 40, align: 'right' });
-    doc.text(`${Number(invoice.tax_percent || (subtotal ? tax / subtotal * 100 : 18)).toFixed(1)}%`, cols[5] + 3, y + 8, { width: 38, align: 'right' });
-    doc.text(money(tax), cols[6] + 3, y + 8, { width: 36, align: 'right' });
-    doc.text(money(total), cols[7] + 3, y + 8, { width: 40, align: 'right' });
-
-    y += 70;
-    doc.rect(left, y, width, 18).stroke('#333333');
-    doc.font('Helvetica-Bold').text('Total in words:', left + 5, y + 5);
-    doc.font('Helvetica').text('Amount payable as per invoice', left + 82, y + 5);
-
-    y += 18;
-    const summaryHeight = 76;
-    doc.rect(left + width - 190, y, 190, summaryHeight).stroke('#333333');
-    const summaryRows = [
-      ['Sub Total', money(subtotal)],
-      [`GST (${Number(invoice.tax_percent || (subtotal ? tax / subtotal * 100 : 18)).toFixed(1)}%)`, money(tax)],
-      ['Total', money(total)],
-      ['Advance / Paid', money(advance)],
-      ['Balance Due', money(balance)],
-    ];
-    doc.fontSize(7);
-    summaryRows.forEach((row, index) => {
-      const rowY = y + index * 15;
-      doc.font(index >= 3 ? 'Helvetica-Bold' : 'Helvetica').fillColor('#252525');
-      doc.text(row[0], left + width - 184, rowY + 4, { width: 75 });
-      doc.text(row[1], right - 104, rowY + 4, { width: 98, align: 'right' });
-      if (index === 2) doc.rect(left + width - 190, rowY, 190, 15).fillAndStroke('#eeeeee', '#333333');
-    });
-
-    y += summaryHeight + 10;
-    doc.rect(left, y, width / 2, 90).stroke('#333333').rect(left + width / 2, y, width / 2, 90).stroke('#333333');
-    doc.fontSize(7).font('Helvetica-Bold').text('Terms & Conditions', left + 6, y + 7);
-    doc.font('Helvetica').fontSize(6.5).text(
-      '• Account No.: 4545757549\n• Account Name: Vijaya Krishna Alliance\n• IFSC: SBIN0019247\n• All payments must be made by the due date.\n• This invoice is an electronically generated document.',
-      left + 6, y + 20, { width: width / 2 - 12, lineGap: 3 }
-    );
-    doc.font('Helvetica-Bold').fontSize(7).text('Authorized Signatory', right - 112, y + 61, { width: 106, align: 'right' });
-    doc.fontSize(6).font('Helvetica').text('NanoSpace Alliance', right - 112, y + 74, { width: 106, align: 'right' });
-
-    doc.fontSize(6).fillColor('#64748b').text('This is a computer generated invoice.', left, doc.page.height - 32, { width, align: 'center' });
-  });
+  return generateQuotationPdf({
+    ...invoice,
+    quotation_number: invoice.invoice_number || invoice.id,
+    created_at: invoice.issue_date || invoice.created_at,
+    valid_until: invoice.due_date,
+    items,
+    tax_rate: taxRate,
+    tax_mode: 'CGST_SGST',
+    discount_amount: 0,
+    terms_and_conditions: invoice.terms_and_conditions || [
+      `Payment is due by ${dueDate}.`,
+      'Please mention the invoice number when making payment.',
+      'Applicable taxes are included as shown in the invoice totals.',
+      'This is an electronically generated invoice.',
+    ].join('\n'),
+  }, 'invoice');
 }
 
-async function generateQuotationPdf(quotation) {
+async function generateQuotationPdf(quotation, documentType = 'quotation') {
   return createPdfBuffer((doc) => {
+    const isInvoice = documentType === 'invoice';
+    const documentTitle = isInvoice ? 'INVOICE' : 'QUOTATION';
+    const documentNumber = isInvoice
+      ? quotation.invoice_number || quotation.quotation_number || quotation.id || 'INV-01'
+      : quotation.quotation_number || quotation.id || 'QT-01';
     const money = (value) => `INR ${Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     const left = 40;
     const right = doc.page.width - 40;
@@ -182,7 +119,12 @@ async function generateQuotationPdf(quotation) {
     const taxRate = Number(quotation.tax_rate ?? 18);
     const taxMode = quotation.tax_mode === 'IGST' ? 'IGST' : 'CGST_SGST';
     const branchDetails = getQuotationBranchDetails(quotation.branch_name || quotation.branch);
-    const terms = [
+    const defaultQuotationTerms = isInvoice ? [
+      `Payment is due by ${quotation.due_date ? new Date(quotation.due_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }) : 'the due date shown above'}.`,
+      'Please mention the invoice number when making payment.',
+      'Applicable taxes are included as shown in the invoice totals.',
+      'This is an electronically generated invoice.',
+    ] : [
       'Facilities and amenities are as described in this quotation and selected plan.',
       "Security deposit: two months' rent; one month's advance rent.",
       'Payments made are non-refundable.',
@@ -198,6 +140,9 @@ async function generateQuotationPdf(quotation) {
       'Guest visits are limited to 45 minutes.',
       'Network use must follow NanoSpace policies and applicable law.',
     ];
+    const terms = quotation.terms_and_conditions
+      ? String(quotation.terms_and_conditions).split(/\r?\n/).map((term) => term.trim()).filter(Boolean)
+      : defaultQuotationTerms;
     const units = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
     const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
     const twoDigits = (number) => number < 20 ? units[number] : `${tens[Math.floor(number / 10)]}${number % 10 ? ` ${units[number % 10]}` : ''}`;
@@ -216,7 +161,6 @@ async function generateQuotationPdf(quotation) {
       const paise = Math.round(((Number(amount) || 0) % 1) * 100);
       return `Indian Rupees ${words || 'Zero'}${paise ? ` and ${twoDigits(paise)} Paise` : ''} Only`;
     };
-    const logoPath = path.join(__dirname, '../../logo.png');
     const ink = '#1c2b3d';
     const navy = '#18304e';
     const muted = '#64748b';
@@ -224,7 +168,7 @@ async function generateQuotationPdf(quotation) {
     const accent = '#1c748e';
     const drawPage = (continuation = false) => {
       doc.rect(left, 32, width, 4).fill(accent);
-      if (fs.existsSync(logoPath)) doc.image(logoPath, left + 4, 45, { fit: [92, 54] });
+      doc.image(QUOTATION_LOGO_PATH, left + 4, 45, { fit: [92, 54] });
       doc.fillColor(ink).font('Helvetica-Bold').fontSize(10).text(branchDetails.headerName, left + 112, 47, { width: 225 });
       doc.font('Helvetica-Bold').fontSize(8).text('NanoSpace Co-Working', left + 112, 62);
       doc.font('Helvetica').fontSize(7).fillColor(muted);
@@ -244,9 +188,9 @@ async function generateQuotationPdf(quotation) {
         doc.text('www.nanospaceindia.com', left + 112, contactY);
       }
       doc.fillColor(navy).font('Helvetica-Bold').fontSize(14)
-        .text(continuation ? 'QUOTATION - CONTINUED' : 'QUOTATION', right - 230, 52, { width: 218, align: 'right' });
+        .text(continuation ? `${documentTitle} - CONTINUED` : documentTitle, right - 230, 52, { width: 218, align: 'right' });
       doc.fillColor(accent).fontSize(10)
-        .text(quotation.quotation_number || quotation.id || 'QT-01', right - 230, 76, { width: 218, align: 'right' });
+        .text(documentNumber, right - 230, 76, { width: 218, align: 'right' });
       return 135;
     };
     const date = (value) => value
@@ -256,12 +200,12 @@ async function generateQuotationPdf(quotation) {
     doc.rect(left, y, width, 34).fill(pale);
     doc.fillColor(ink).font('Helvetica-Bold').fontSize(7)
       .text('PLACE OF SUPPLY', left + 12, y + 8)
-      .text('QUOTE DATE', left + 190, y + 8)
-      .text('VALID UNTIL', left + 360, y + 8);
+      .text(isInvoice ? 'INVOICE DATE' : 'QUOTE DATE', left + 190, y + 8)
+      .text(isInvoice ? 'DUE DATE' : 'VALID UNTIL', left + 360, y + 8);
     doc.font('Helvetica').fontSize(9).fillColor(ink)
       .text('Telangana (36)', left + 12, y + 20)
       .text(date(quotation.created_at || Date.now()), left + 190, y + 20)
-      .text(date(quotation.valid_until), left + 360, y + 20);
+      .text(date(isInvoice ? quotation.due_date || quotation.valid_until : quotation.valid_until), left + 360, y + 20);
     doc.moveTo(left + 174, y + 5).lineTo(left + 174, y + 29).stroke('#d7e0eb');
     doc.moveTo(left + 344, y + 5).lineTo(left + 344, y + 29).stroke('#d7e0eb');
     y += 40;
@@ -289,7 +233,7 @@ async function generateQuotationPdf(quotation) {
       doc.fontSize(7).fillColor(ink).text(branchContacts, locationX, cardY + 64, { width: cardWidth - 20, height: 10, ellipsis: true });
     }
     y += 86;
-    doc.fillColor(ink).font('Helvetica-Bold').fontSize(10).text('QUOTATION DETAILS', left, y);
+    doc.fillColor(ink).font('Helvetica-Bold').fontSize(10).text(`${documentTitle} DETAILS`, left, y);
     doc.fillColor(muted).font('Helvetica').fontSize(8)
       .text(`${items.length} ${items.length === 1 ? 'item' : 'items'}  |  ${taxMode === 'IGST' ? `IGST ${taxRate}%` : `GST ${taxRate}%`}`, right - 220, y + 1, { width: 220, align: 'right' });
     y += 12;

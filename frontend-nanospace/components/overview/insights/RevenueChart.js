@@ -6,7 +6,7 @@ const money = (v) => `₹${(v / 1000).toFixed(0)}k`;
 const CustomTooltip = ({ active, payload, label }) => {
   if (active && payload && payload.length) {
     return (
-      <div style={{
+      <div className="revenue-chart-tooltip" style={{
         background: 'rgba(255, 255, 255, 0.95)',
         backdropFilter: 'blur(8px)',
         border: '1px solid #e2e8f0',
@@ -38,7 +38,7 @@ export default function RevenueChart({ branch = "All branches", monthlyData, sel
     : branchRevenue.filter((entry) => branch === "All branches" || entry.branch === branch);
 
   return (
-    <div className="chart-wrap" style={{ width: '100%', height: 280 }}>
+    <div className="chart-wrap revenue-chart-wrap" style={{ width: '100%', height: 280 }}>
       <ResponsiveContainer width="100%" height="100%">
         {branch === "All branches" ? (
           <AreaChart data={chartMonthlyData} margin={{ top: 12, right: 12, left: 0, bottom: 0 }}>

@@ -31,6 +31,10 @@ export default function AppLayout({ children }) {
  const { user, logout, updateProfile, ready } = useAuth(); const router = useRouter(); const [mobileOpen, setMobileOpen] = useState(false);
  const darkMode = useSyncExternalStore(subscribeToTheme, getThemeSnapshot, getServerThemeSnapshot);
  useEffect(() => { if (ready && !user) router.replace('/'); }, [ready, user, router]);
+ useEffect(() => {
+   document.body.classList.toggle('theme-dark', darkMode);
+   return () => document.body.classList.remove('theme-dark');
+ }, [darkMode]);
  const toggleTheme = () => {
    const nextDarkMode = !darkMode;
    currentTheme = nextDarkMode;

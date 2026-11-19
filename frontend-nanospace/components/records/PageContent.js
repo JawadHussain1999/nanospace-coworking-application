@@ -1,25 +1,42 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/router';
 import { useDispatch, useSelector } from 'react-redux';
-import { Alert, Badge, Button, Card, CardBody, Col, Form, FormFeedback, FormGroup, Input, Label, Modal, ModalBody, ModalFooter, ModalHeader, Row, Spinner } from 'reactstrap';
-import { FiPlus, FiDownload, FiFilter, FiSearch, FiFileText, FiCheckCircle, FiClock, FiUsers, FiEdit2, FiTrash2, FiMessageCircle, FiCalendar, FiEye, FiCreditCard } from 'react-icons/fi';
+import { Alert, Badge, Button, Card, Col, Form, FormFeedback, FormGroup, Input, Label, Modal, ModalBody, ModalFooter, ModalHeader, Row, Spinner } from 'reactstrap';
+import { FiPlus, FiDownload, FiFilter, FiSearch, FiFileText, FiCheckCircle, FiClock, FiUsers, FiEdit2, FiTrash2, FiMessageCircle, FiCalendar, FiEye, FiCreditCard, FiPrinter, FiMail } from 'react-icons/fi';
 import DataTable, { StatusBadge } from '../shared/DataTable';
 import DeleteConfirmModal from '../shared/DeleteConfirmModal';
 import { showSuccess, showError } from '../../utils/toast';
 import StatMetricCard from '../shared/StatMetricCard';
-import { customers, quotations, recentBookings, BRANCHES } from '../../data/mockData';
+import { customers, BRANCHES } from '../../data/mockData';
 import { removeBooking, updateBooking } from '../../store/slices/workspaceSlice';
 import { readDemoJson, writeDemoJson } from '../../services/demoStorage';
 import { getPaymentReminderUrl } from '../../utils/paymentReminders';
 import { api, getApiCollection, getApiErrorMessage, isApiEnabled } from '../../services/api';
-import { createApiRecord, getApiRecordDetail, getApiRecords, removeApiRecord, updateApiRecord } from '../../services/apiRecords';
+import { createApiRecord, getApiRecords, removeApiRecord, updateApiRecord } from '../../services/apiRecords';
 import ExistingBookingModal from '../bookings/ExistingBookingModal';
+import CustomerQuickCreateModal from '../customers/CustomerQuickCreateModal';
 const formatBookingDate = (value) => {
   if (!value) return '—';
   const date = new Date(value);
   return Number.isNaN(date.getTime())
     ? '—'
     : date.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+};
+const formatInvoiceMoney = (value) => new Intl.NumberFormat('en-IN', {
+  style: 'currency',
+  currency: 'INR',
+  maximumFractionDigits: 2,
+}).format(Number(String(value ?? 0).replace(/[^\d.-]/g, '')) || 0);
+const complaintCustomerName = (customer) =>
+  customer.full_name || customer.fullName || customer.name || customer.customer_name || customer.email || 'Customer';
+const complaintCustomerId = (customer) => customer.id || customer._id || customer.customer_id;
+const getInvoicePaymentStatus = (invoice) => {
+  const total = Number(invoice.total_amount ?? String(invoice.amount ?? 0).replace(/[^\d.-]/g, '')) || 0;
+  const paid = Number(invoice.paid_amount ?? invoice.paidAmount ?? 0) || 0;
+  if (total > 0 && paid >= total) return 'Paid';
+  if (paid > 0) return 'Partially paid';
+  if (invoice.due_date && new Date(`${String(invoice.due_date).slice(0, 10)}T23:59:59`) < new Date()) return 'Overdue';
+  return 'Not paid';
 };
 const getBookingCustomerKey = (booking) => {
   const name = booking.customer?.name || booking.customer || booking.customerName || booking.customer_name || '';
@@ -36,12 +53,13 @@ const formatWorkspaceType = (value) => {
 };
 const customerMembershipOptions = ['Hot Desk', 'Dedicated Desk', 'Dedicated Member', 'Private Cabin', 'Private Office'];
 const customerGstinPattern = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/i;
+const customerPhonePattern = /^\d{7,15}$/;
 const dataByPath = {
   '/quotations': { title: 'Quotations', desc: 'Create, share and track workspace proposals.', action: 'Create quotation', cols: [{key:'id',label:'Quote ID'},{key:'customer',label:'Customer'},{key:'branch',label:'Branch'},{key:'date',label:'Created date'},{key:'amount',label:'Amount'},{key:'status',label:'Status',render:(v)=><StatusBadge status={v}/> }], rows: [] },
   '/bookings': { title: 'Bookings', desc: 'Manage online and walk-in workspace bookings.', action: 'New booking', cols: [{key:'id',label:'Booking ID'},{key:'customer',label:'Customer'},{key:'company_name',label:'Company',form:false},{key:'customer_email',label:'Email',form:false},{key:'branch',label:'Branch'},{key:'workspace',label:'Workspace'},{key:'workspace_type',label:'Workspace type',form:false,render:(v)=>formatWorkspaceType(v)},{key:'plan_name',label:'Selected plan',form:false},{key:'seat_count',label:'Seats',form:false,render:(v)=>Number(v) > 0 ? Number(v) : '—'},{key:'date',label:'From date',render:(_,row)=>formatBookingDate(row.starts_at || row.date)},{key:'ends_at',label:'To date',form:false,render:(v)=>formatBookingDate(v)},{key:'amount',label:'Total amount'},{key:'advance_amount',label:'Advance paid',render:(v)=>`₹${Number(v || 0).toLocaleString('en-IN')}`},{key:'status',label:'Status',render:(v)=><StatusBadge status={v}/> }], rows: [] },
   '/customers': { title: 'Customers', desc: 'Customer profiles, memberships and KYC status.', action: 'Add customer', cols: [{key:'name',label:'Customer'},{key:'email',label:'Email'},{key:'branch',label:'Branch'},{key:'plan',label:'Membership'},{key:'advance_amount',label:'Advance paid',render:(v)=>v === undefined || v === null || v === '' ? '₹0' : `₹${Number(v).toLocaleString('en-IN')}`},{key:'status',label:'Status',render:(v)=><StatusBadge status={v}/> }], rows: [] },
   '/agreements': { title: 'Agreements', desc: 'Track agreements, renewals and signature status.', action: 'Create agreement', cols: [{key:'id',label:'Agreement ID'},{key:'customer',label:'Customer'},{key:'branch',label:'Branch'},{key:'date',label:'Start date'},{key:'amount',label:'Contract value'},{key:'status',label:'Status',render:(v)=><StatusBadge status={v}/> }], rows: [] },
-  '/finance': { title: 'Revenue & Invoices', desc: 'Monitor collections, invoices and outstanding balances.', action: 'Create invoice', cols: [{key:'id',label:'Invoice'},{key:'customer',label:'Customer'},{key:'branch',label:'Branch'},{key:'issued_at',label:'Issued at',render:(v,row)=>v ? new Date(v).toLocaleString('en-IN') : row.date || '—'},{key:'amount',label:'Amount'},{key:'status',label:'Status',render:(v)=><StatusBadge status={v}/> }], rows: [] },
+  '/finance': { title: 'Invoices', desc: 'Manage invoices, payments and customer balances.', action: 'New Invoice', cols: [{key:'id',label:'Invoice'},{key:'date',label:'Date',render:(v)=>v ? new Date(`${String(v).slice(0, 10)}T00:00:00`).toLocaleDateString('en-IN',{month:'short',day:'numeric',year:'numeric'}) : '—'},{key:'due_date',label:'Due date',render:(v)=>v ? new Date(`${String(v).slice(0, 10)}T00:00:00`).toLocaleDateString('en-IN',{month:'short',day:'numeric',year:'numeric'}) : '—'},{key:'customer',label:'Customer'},{key:'amount',label:'Amount'},{key:'status',label:'Status'}], rows: [] },
   '/reminders': { title: 'Payments', desc: 'Review booking payments, confirm funds received, and follow up on balances.', action: 'Record payment', cols: [{key:'payment_number',label:'Payment ID'},{key:'customer',label:'Customer'},{key:'payment_method',label:'Method',render:(v)=>({ CASH: 'Cash at counter', ONLINE: 'Online / UPI', RAZORPAY: 'Online (Razorpay)' }[String(v || '').toUpperCase()] || v || '—')},{key:'branch',label:'Branch'},{key:'booking_id',label:'Booking',render:(v)=>v ? String(v).slice(0, 8).toUpperCase() : '—'},{key:'due',label:'Due date'},{key:'amount',label:'Amount'},{key:'status',label:'Status',render:(v)=><StatusBadge status={v}/> }], rows: [] },
   '/expenses': { title: 'Expenses', desc: 'Review branch operating costs and expense claims.', action: 'Add expense', cols: [{key:'id',label:'Expense ID'},{key:'category',label:'Category'},{key:'branch',label:'Branch'},{key:'date',label:'Date'},{key:'amount',label:'Amount'},{key:'status',label:'Status',render:(v)=><StatusBadge status={v}/> }], rows: [] },
   '/complaints': { title: 'Complaints & Support', desc: 'Track customer issues and resolution progress.', action: 'Raise complaint', cols: [{key:'id',label:'Ticket'},{key:'customer',label:'Customer'},{key:'branch',label:'Branch'},{key:'issue',label:'Issue'},{key:'date',label:'Created'},{key:'priority',label:'Priority'},{key:'status',label:'Status',render:(v)=><StatusBadge status={v}/> }], rows: [] },
@@ -97,6 +115,20 @@ export default function PageContent({ path, user }) {
  const [modalOpen, setModalOpen] = useState(false);
  const [detailOpen, setDetailOpen] = useState(false);
  const [detailRecord, setDetailRecord] = useState(null);
+ const [invoiceCustomers, setInvoiceCustomers] = useState([]);
+ const [customerQuickCreateOpen, setCustomerQuickCreateOpen] = useState(false);
+ const [customerQuickCreateTarget, setCustomerQuickCreateTarget] = useState('');
+ const [invoiceCustomerLoading, setInvoiceCustomerLoading] = useState(false);
+ const [complaintCustomers, setComplaintCustomers] = useState([]);
+ const [complaintCustomerLoading, setComplaintCustomerLoading] = useState(false);
+ const [invoiceDetailBusy, setInvoiceDetailBusy] = useState('');
+ const [invoiceStatusFilter, setInvoiceStatusFilter] = useState('All status');
+ const [invoiceSort, setInvoiceSort] = useState('newest');
+ const [invoiceDetailError, setInvoiceDetailError] = useState('');
+ const [invoiceSearchText, setInvoiceSearchText] = useState('');
+ const [invoiceItems, setInvoiceItems] = useState([{ key: 'invoice-item-1', description: '', quantity: '1', rate: '' }]);
+ const [invoicePaymentMode, setInvoicePaymentMode] = useState('unpaid');
+ const [invoicePaymentAmount, setInvoicePaymentAmount] = useState('');
  const [customerDocuments, setCustomerDocuments] = useState([]);
  const [customerDocumentsCustomer, setCustomerDocumentsCustomer] = useState(null);
  const [customerDocumentsOpen, setCustomerDocumentsOpen] = useState(false);
@@ -123,6 +155,15 @@ export default function PageContent({ path, user }) {
  const [branchPaymentError, setBranchPaymentError] = useState('');
  const [notice, setNotice] = useState(initialRecords.notice);
  const isManager = ['super_admin', 'branch_admin', 'reception_admin'].includes(user.role);
+ const isComplaintManager = ['super_admin', 'branch_admin', 'reception_admin'].includes(user.role);
+ const recordCreateModalCopy = {
+   '/branches': { heading: 'Branch Information', description: 'Location details and floor setup', tag: 'BRANCH' },
+   '/employees': { heading: 'Employee Information', description: 'Team member details and branch assignment', tag: 'EMPLOYEE' },
+   '/leave': { heading: 'Leave Request', description: 'Leave type, dates and request details', tag: 'LEAVE' },
+   '/payroll': { heading: 'Payroll Information', description: 'Employee salary and pay period details', tag: 'PAYROLL' },
+   '/reminders': { heading: 'Payment Information', description: 'Record a booking payment', tag: 'PAYMENT' },
+ };
+ const recordCreateModal = Boolean(recordCreateModalCopy[path]);
  const canCreate = (isManager && !['/reports', '/analytics', '/audit-logs'].includes(path)) || (user.role === 'customer' && ['/complaints', '/book-workspace'].includes(path)) || (user.role === 'employee' && path === '/leave');
  const canEdit = (isManager && !['/reports', '/analytics', '/audit-logs'].includes(path)) || (user.role === 'customer' && ['/complaints', '/bookings'].includes(path)) || (user.role === 'employee' && path === '/leave');
  const canDelete = isManager;
@@ -262,12 +303,15 @@ export default function PageContent({ path, user }) {
  }, [rows, workspaceRows]);
 
  const visibleRows = useMemo(() => [...workspaceRows, ...rows].filter((row) => {
-   const matchesSearch = !query || Object.values(row).some((value) => String(value).toLowerCase().includes(query.toLowerCase()));
+   const searchTerm = path === '/finance' ? invoiceSearchText : query;
+   const matchesSearch = !searchTerm || Object.values(row).some((value) => String(value).toLowerCase().includes(searchTerm.toLowerCase()));
    const isAll = isAllBranches(branch);
    const rowBranchStr = String(row.branch || '').trim().toLowerCase();
    const matchesBranch = isSuperAdmin
      ? (isAll || rowBranchStr === String(branch).trim().toLowerCase())
      : (!user?.branch || isAllBranches(user.branch) || rowBranchStr === String(user.branch).trim().toLowerCase());
+   const matchesEmployeeRole = path !== '/employees' ||
+     String(row.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_') === 'employee';
    const matchesScope = path === '/book-workspace' || (user?.role === 'customer'
      ? (!row.customer && !row.name) || row.customer === user?.name || row.name === user?.name
      : user?.role === 'employee'
@@ -280,10 +324,41 @@ export default function PageContent({ path, user }) {
    );
    const matchesBookingCustomer = path !== '/bookings' || !bookingCustomerFilter ||
      getBookingCustomerKey(row) === bookingCustomerFilter;
-   return matchesSearch && matchesBranch && matchesScope && matchesCustomerTab && matchesBookingCustomer;
- }), [bookingCustomerFilter, branch, customerTab, isSuperAdmin, path, query, rows, user?.branch, user?.name, user?.role, workspaceRows]);
+   return matchesSearch && matchesBranch && matchesEmployeeRole && matchesScope && matchesCustomerTab && matchesBookingCustomer;
+ }), [bookingCustomerFilter, branch, customerTab, invoiceSearchText, isSuperAdmin, path, query, rows, user?.branch, user?.name, user?.role, workspaceRows]);
+ const invoiceSubtotal = Number(invoiceItems.reduce((sum, item) =>
+   sum + Math.max(0, Number(item.quantity) || 0) * Math.max(0, Number(item.rate) || 0), 0).toFixed(2));
+ const invoiceTax = Number((invoiceSubtotal * 0.18).toFixed(2));
+ const invoiceTotal = Number((invoiceSubtotal + invoiceTax).toFixed(2));
+ const invoicePaid = invoicePaymentMode === 'paid'
+   ? invoiceTotal
+   : invoicePaymentMode === 'partial'
+     ? Math.max(0, Math.min(invoiceTotal, Number(invoicePaymentAmount) || 0))
+     : 0;
+ const invoiceCustomerName = (customer) => customer.full_name || customer.fullName || customer.name || customer.customer_name || customer.email || 'Customer';
+ const invoiceCustomerId = (customer) => customer.id || customer._id || customer.customer_id;
+ const invoiceTableRows = path === '/finance'
+   ? [...visibleRows]
+     .filter((invoice) => invoiceStatusFilter === 'All status' || getInvoicePaymentStatus(invoice) === invoiceStatusFilter)
+     .sort((first, second) => invoiceSort === 'oldest'
+       ? new Date(first.date || 0) - new Date(second.date || 0)
+       : invoiceSort === 'amount-high'
+         ? Number(second.total_amount || 0) - Number(first.total_amount || 0)
+         : new Date(second.date || 0) - new Date(first.date || 0))
+   : visibleRows;
 
  const makeEmptyForm = () => {
+   if (path === '/finance') {
+     return {
+       customer: '',
+       customerId: '',
+       branch: user.branch || BRANCHES[0],
+       date: new Date().toISOString().slice(0, 10),
+       due_date: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+       status: 'PENDING',
+       notes: '',
+     };
+   }
    if (path === '/customers') {
      const customerForm = Object.fromEntries(config.cols.map(({ key }) => {
        if (key === 'branch') return [key, user.branch || BRANCHES[0]];
@@ -295,12 +370,14 @@ export default function PageContent({ path, user }) {
    return Object.fromEntries(config.cols.map(({ key }) => {
      if (key === 'id') return [key, ''];
      if (key === 'floorCount') return [key, 1];
-     if (key === 'branch') return [key, user.branch || BRANCHES[0]];
+     if (key === 'branch') return [key, path === '/complaints' && isSuperAdmin ? BRANCHES[0] : (user.branch || BRANCHES[0])];
+     if (key === 'role' && path === '/employees') return [key, 'employee'];
      if (key === 'customer' && user.role === 'customer') return [key, user.name];
      if (key === 'name' && ['customer', 'employee'].includes(user.role)) return [key, user.name];
      if (key === 'email') return [key, user.email];
      if (key === 'date' || key === 'uploaded' || key === 'updated') return [key, new Date().toLocaleDateString('en-IN')];
-     if (key === 'status') return [key, path === '/customers' ? (customerTab === 'inactive' ? 'Inactive' : 'Active') : (path === '/leave' || path === '/complaints' ? 'Pending' : 'Active')];
+     if (key === 'priority' && path === '/complaints') return [key, 'MEDIUM'];
+     if (key === 'status') return [key, path === '/customers' ? (customerTab === 'inactive' ? 'Inactive' : 'Active') : (path === '/leave' ? 'Pending' : path === '/complaints' ? 'OPEN' : 'Active')];
      return [key, ''];
    }));
  };
@@ -311,6 +388,51 @@ export default function PageContent({ path, user }) {
    setGstinLookup({ status: 'idle', message: '', details: null });
    setForm(makeEmptyForm());
    setModalOpen(true);
+   if (path === '/finance') {
+     setInvoiceItems([{ key: `invoice-item-${Date.now()}`, description: '', quantity: '1', rate: '' }]);
+     setInvoicePaymentMode('unpaid');
+     setInvoicePaymentAmount('');
+     setInvoiceCustomers(isApiEnabled ? [] : customers);
+     if (isApiEnabled) {
+       setInvoiceCustomerLoading(true);
+       api.customers.list()
+         .then((response) => {
+           const loadedCustomers = getApiCollection(response);
+           setInvoiceCustomers((current) => [
+             ...current.filter((item) => !loadedCustomers.some((loaded) =>
+               String(invoiceCustomerId(loaded)) === String(invoiceCustomerId(item))
+             )),
+             ...loadedCustomers,
+           ]);
+         })
+         .catch((error) => {
+           console.error('Could not load invoice customers:', error);
+           setNotice({ color: 'danger', text: getApiErrorMessage(error, 'Customers could not be loaded for the invoice.') });
+         })
+         .finally(() => setInvoiceCustomerLoading(false));
+     }
+   }
+   if (path === '/complaints') {
+     setComplaintCustomers(isApiEnabled ? [] : customers);
+     if (isApiEnabled && isComplaintManager) {
+       setComplaintCustomerLoading(true);
+       api.customers.list()
+         .then((response) => {
+           const loadedCustomers = getApiCollection(response);
+           setComplaintCustomers((current) => [
+             ...current.filter((item) => !loadedCustomers.some((loaded) =>
+               String(complaintCustomerId(loaded) || loaded.email) === String(complaintCustomerId(item) || item.email)
+             )),
+             ...loadedCustomers,
+           ]);
+         })
+         .catch((error) => {
+           console.error('Could not load complaint customers:', error);
+           setNotice({ color: 'danger', text: getApiErrorMessage(error, 'Customers could not be loaded for the complaint.') });
+         })
+         .finally(() => setComplaintCustomerLoading(false));
+     }
+   }
  };
 
  const openEdit = (row) => {
@@ -330,6 +452,33 @@ export default function PageContent({ path, user }) {
    event.preventDefault();
    const errors = {};
    const record = { ...form };
+   if (path === '/finance' && !editingId) {
+     const selectedCustomer = invoiceCustomers.find((item) => String(invoiceCustomerId(item)) === String(form.customerId));
+     if (!selectedCustomer) errors.customer = 'Select a customer for this invoice.';
+     if (invoiceItems.some((item) => !String(item.description).trim())) errors.item = 'Enter a description for every invoice item.';
+     if (invoiceItems.some((item) => !Number(item.quantity) || Number(item.quantity) <= 0)) errors.quantity = 'Enter a quantity greater than zero for every item.';
+     if (invoiceItems.some((item) => !Number.isFinite(Number(item.rate)) || Number(item.rate) < 0 || item.rate === '')) errors.rate = 'Enter a valid unit price for every item.';
+     if (invoicePaymentMode === 'partial' && (!invoicePaid || invoicePaid >= invoiceTotal)) errors.payment = 'Enter a payment amount less than the invoice total.';
+     record.customer = selectedCustomer ? invoiceCustomerName(selectedCustomer) : '';
+     record.customerId = form.customerId;
+     record.branch = form.branch;
+     record.dueDate = form.due_date;
+     record.amount = invoiceTotal;
+     record.totalAmount = invoiceTotal;
+     record.subtotal = invoiceSubtotal;
+     record.taxAmount = invoiceTax;
+     record.paidAmount = invoicePaid;
+     record.status = invoicePaid >= invoiceTotal && invoiceTotal > 0 ? 'PAID' : 'PENDING';
+     const itemNotes = invoiceItems.map((item) =>
+       `${item.description.trim()} × ${item.quantity} @ ${formatInvoiceMoney(item.rate)}`
+     );
+     const invoiceNotes = [
+       form.paymentTerms ? `Payment terms: ${form.paymentTerms}` : '',
+       ...itemNotes,
+       form.notes.trim(),
+     ].filter(Boolean);
+     record.notes = invoiceNotes.join('\n\n');
+   }
    config.cols.filter((col) => col.key !== 'id').forEach((col) => {
      const rawVal = record[col.key];
      const val = typeof rawVal === 'string' ? rawVal.trim() : rawVal;
@@ -356,6 +505,9 @@ export default function PageContent({ path, user }) {
    });
    if (path === '/customers' && !editingId) {
      if (!String(record.phone || '').trim()) errors.phone = 'Phone number is required.';
+     else if (!customerPhonePattern.test(String(record.phone).trim())) {
+       errors.phone = 'Enter a valid phone number using 7 to 15 digits only.';
+     }
      if (record.gstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/i.test(String(record.gstin).trim())) {
        errors.gstin = 'Enter a valid 15-character GSTIN, or leave it blank.';
      }
@@ -402,7 +554,26 @@ export default function PageContent({ path, user }) {
          }
          await updateApiRecord(path, editingId, record, changes);
        }
-       else createdRecord = await createApiRecord(path, record);
+       else if (path === '/finance') {
+         createdRecord = await createApiRecord(path, {
+           customerId: record.customerId,
+           customer: record.customer,
+           branch: record.branch,
+           date: record.date,
+           dueDate: record.dueDate,
+           totalAmount: record.totalAmount,
+           subtotal: record.subtotal,
+           taxAmount: record.taxAmount,
+           paidAmount: record.paidAmount,
+           status: record.status,
+           notes: record.notes,
+         });
+       } else if (path === '/complaints') {
+         createdRecord = await createApiRecord(path, {
+           ...record,
+           customerId: record.customerId || undefined,
+         });
+       } else createdRecord = await createApiRecord(path, record);
        await refreshApiRecords();
        const createdLogin = !editingId && ['/customers', '/employees'].includes(path);
        const successMessage = editingId
@@ -541,6 +712,70 @@ export default function PageContent({ path, user }) {
    } finally {
      setDownloadingInvoiceId(null);
    }
+ };
+
+ const openInvoiceDetails = async (invoice) => {
+   setDetailRecord(invoice);
+   setDetailOpen(true);
+   setInvoiceDetailError('');
+   if (!isApiEnabled) return;
+   try {
+     const response = await api.invoices.detail(invoice._id || invoice._recordId || invoice.id);
+     const payload = response?.data?.data || response?.data || response;
+     setDetailRecord((current) => current?._recordId === invoice._recordId ? { ...current, ...payload } : current);
+   } catch (error) {
+     console.error('Could not load invoice details:', error);
+     setInvoiceDetailError(getApiErrorMessage(error, 'Invoice details could not be loaded.'));
+   }
+ };
+
+ const openInvoicePdf = async (mode) => {
+   if (!detailRecord) return;
+   const popup = mode === 'view' || mode === 'print' ? window.open('', '_blank') : null;
+   if ((mode === 'view' || mode === 'print') && !popup) {
+     setInvoiceDetailError('Allow pop-ups to open or print the invoice PDF.');
+     return;
+   }
+   setInvoiceDetailBusy(mode);
+   setInvoiceDetailError('');
+   try {
+     const blob = await api.invoices.pdf(detailRecord._id || detailRecord._recordId || detailRecord.id, { responseType: 'blob' });
+     const url = URL.createObjectURL(blob);
+     if (mode === 'view' || mode === 'print') {
+       popup.opener = null;
+       popup.location.href = url;
+       if (mode === 'print') window.setTimeout(() => popup.print(), 1000);
+       window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+     } else {
+       const link = window.document.createElement('a');
+       link.href = url;
+       link.download = `${detailRecord.invoice_number || detailRecord.id || 'invoice'}.pdf`;
+       link.click();
+       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+     }
+   } catch (error) {
+     popup?.close();
+     console.error(`Could not ${mode} invoice PDF:`, error);
+     setInvoiceDetailError(getApiErrorMessage(error, 'Invoice PDF could not be opened.'));
+   } finally {
+     setInvoiceDetailBusy('');
+   }
+ };
+
+ const sendInvoiceWhatsApp = () => {
+   if (!detailRecord) return;
+   const url = getPaymentReminderUrl({
+     customer: detailRecord.customer_name || detailRecord.customer,
+     phone: detailRecord.customer_phone || detailRecord.phone,
+     invoice: detailRecord.invoice_number || detailRecord.id,
+     amount: formatInvoiceMoney(Math.max(0, Number(detailRecord.total_amount || 0) - Number(detailRecord.paid_amount || 0))),
+     due: detailRecord.due_date || 'the due date',
+   });
+   if (!url) {
+     setInvoiceDetailError('A valid customer phone number is required to send a WhatsApp reminder.');
+     return;
+   }
+   window.open(url, '_blank', 'noopener,noreferrer');
  };
 
  const confirmPaymentReceived = async (payment) => {
@@ -708,7 +943,35 @@ export default function PageContent({ path, user }) {
    }
  };
 
- const columns = [...config.cols, ...(path === '/finance' && isApiEnabled ? [{
+ const invoiceBaseColumns = path === '/finance' ? config.cols.map((column) => {
+   if (column.key === 'id') return {
+     ...column,
+     render: (value, row) => <button type="button" className="invoice-number-link" onClick={() => openInvoiceDetails(row)}>{value}</button>,
+   };
+   if (column.key === 'status') return {
+     ...column,
+     render: (_, row) => <Badge className={`invoice-status-badge status-${getInvoicePaymentStatus(row).toLowerCase().replace(/\s+/g, '-')}`}>{getInvoicePaymentStatus(row)}</Badge>,
+   };
+   if (column.key === 'amount') return {
+     ...column,
+     render: (_, row) => (
+       <div className="invoice-amount-cell">
+         <strong>{formatInvoiceMoney(row.total_amount ?? row.amount)}</strong>
+         {Number(row.paid_amount || 0) > 0 && <small>Paid: {formatInvoiceMoney(row.paid_amount)}</small>}
+       </div>
+     ),
+   };
+   if (column.key === 'customer') return {
+     ...column,
+     render: (_, row) => <div className="invoice-customer-cell"><strong>{row.customer_name || row.customer || '—'}</strong>{row.customer_email && <small>{row.customer_email}</small>}</div>,
+   };
+   return column;
+ }) : config.cols;
+ const columns = [...invoiceBaseColumns, ...(path === '/finance' && isApiEnabled ? [{
+   key: '_invoiceDetails',
+   label: 'Details',
+   render: (_, row) => <Button color="light" size="sm" onClick={() => openInvoiceDetails(row)}><FiEye className="me-1" />View</Button>,
+ }] : []), ...(path === '/finance' && isApiEnabled ? [{
    key: '_invoiceDownload',
    label: 'Invoice file',
    render: (_, row) => {
@@ -775,6 +1038,13 @@ export default function PageContent({ path, user }) {
    { icon: FiClock, label: 'Inactive Customers', value: customerCounts.inactive, hint: 'Inactive / pending accounts', tone: 'orange' },
    { icon: FiCheckCircle, label: 'Total Customers', value: customerCounts.total, hint: branch === 'All branches' ? 'Organization-wide' : branch, tone: 'blue' },
    { icon: FiFileText, label: customerTab === 'active' ? 'Active in Table' : 'Inactive in Table', value: visibleRows.length, hint: query ? 'Filtered by search' : 'Current tab view', tone: 'purple' },
+ ] : path === '/finance' ? [
+   { icon: FiFileText, label: 'Total invoices', value: visibleRows.length, hint: 'All invoice records', tone: 'blue' },
+   { icon: FiCreditCard, label: 'Total amount', value: formatInvoiceMoney(visibleRows.reduce((sum, invoice) => sum + (Number(invoice.total_amount ?? String(invoice.amount || '').replace(/[^\d.-]/g, '')) || 0), 0)), hint: 'Invoice value', tone: 'purple' },
+   { icon: FiCheckCircle, label: 'Paid invoices', value: visibleRows.filter((invoice) => getInvoicePaymentStatus(invoice) === 'Paid').length, hint: 'Fully settled', tone: 'green' },
+   { icon: FiClock, label: 'Overdue', value: visibleRows.filter((invoice) => getInvoicePaymentStatus(invoice) === 'Overdue').length, hint: 'Past due date', tone: 'orange' },
+   { icon: FiCalendar, label: 'This month', value: visibleRows.filter((invoice) => String(invoice.date || '').slice(0, 7) === new Date().toISOString().slice(0, 7)).length, hint: 'Issued this month', tone: 'blue' },
+   { icon: FiEdit2, label: 'Drafts', value: visibleRows.filter((invoice) => String(invoice.status || '').toLowerCase() === 'draft').length, hint: 'Not sent', tone: 'orange' },
  ] : [
    { icon: FiFileText, label: 'Total records', value: visibleRows.length, hint: 'In this view', tone: 'blue' },
    { icon: FiCheckCircle, label: 'Active / completed', value: visibleRows.filter((row) => ['Active', 'Confirmed', 'Accepted', 'Completed'].includes(row.status)).length, hint: 'Current records', tone: 'green' },
@@ -792,12 +1062,12 @@ export default function PageContent({ path, user }) {
          <Button color="light" className="btn-soft text-nowrap" onClick={loadBookingCalendar} disabled={calendarLoading}><FiCalendar className="me-2" />{calendarLoading ? 'Loading...' : 'Calendar'}</Button>
        </>}
        <Button color="light" className="btn-soft text-nowrap" onClick={exportCsv}><FiDownload className="me-2" />Export CSV</Button>
-       {canCreate && <Button color="primary" className="btn-primary-custom text-nowrap" onClick={path === '/bookings' || path === '/book-workspace' ? goToBooking : openAdd}><FiPlus className="me-2" />{config.action}</Button>}
+       {canCreate && <Button color="primary" className="btn-primary-custom text-nowrap" onClick={path === '/bookings' || path === '/book-workspace' ? goToBooking : path === '/finance' ? () => router.push('/finance/new') : path === '/customers' ? () => router.push('/customers/new') : openAdd}><FiPlus className="me-2" />{config.action}</Button>}
      </div>
    </div>
    {notice && <Alert color={notice.color} toggle={() => setNotice(null)}>{notice.text}</Alert>}
-   <Row className="g-3 mb-4">{metrics.map((metric) => <Col sm="6" xl="3" key={metric.label}><StatMetricCard {...metric} /></Col>)}</Row>
-   <Card className="panel-card border-0">
+   <Row className={`g-3 mb-4 ${path === '/finance' ? 'invoice-metrics-row' : ''}`}>{metrics.map((metric) => <Col sm="6" xl={path === '/finance' ? '2' : '3'} key={metric.label}><StatMetricCard {...metric} /></Col>)}</Row>
+   <Card className={`panel-card border-0 ${path === '/finance' ? 'invoice-list-card' : ''}`}>
      {path === '/customers' && (
        <div className="customer-tabs-bar">
          <div className="customer-nav-tabs" role="tablist" aria-label="Customer status tabs">
@@ -830,17 +1100,25 @@ export default function PageContent({ path, user }) {
          </div>
        </div>
      )}
-     <div className="panel-toolbar"><div><h3>{path === '/customers' ? (customerTab === 'active' ? 'Active Customers' : 'Inactive Customers') : `${config.title} list`}</h3><p>{visibleRows.length} {visibleRows.length === 1 ? 'record' : 'records'} available</p></div><div className="table-tools">
-       <div className="table-search"><FiSearch size={16} /><Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={path === '/customers' ? `Search ${customerTab} customers...` : 'Search records...'} bsSize="sm" aria-label="Search records" /></div>
-       {path === '/bookings' && <div className="filter-select"><FiUsers size={15} /><Input type="select" bsSize="sm" value={bookingCustomerFilter} onChange={(event) => setBookingCustomerFilter(event.target.value)} aria-label="Filter bookings by customer and company"><option value="">All customers and companies</option>{bookingCustomerOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</Input></div>}
-       {user.role === 'super_admin' && <div className="filter-select"><FiFilter size={15} /><Input type="select" bsSize="sm" value={branch} onChange={(event) => { setBranch(event.target.value); setBookingCustomerFilter(''); }}><option>All branches</option>{BRANCHES.map((item) => <option key={item}>{item}</option>)}</Input></div>}
-     </div></div>
+     <div className="panel-toolbar">
+       <div><h3>{path === '/customers' ? (customerTab === 'active' ? 'Active Customers' : 'Inactive Customers') : path === '/finance' ? 'Invoices' : `${config.title} list`}</h3><p>{invoiceTableRows.length} {invoiceTableRows.length === 1 ? 'invoice' : 'invoices'} available</p></div>
+       <div className={`table-tools ${path === '/finance' ? 'invoice-table-tools' : ''}`}>
+         <div className="table-search"><FiSearch size={16} /><Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={path === '/customers' ? `Search ${customerTab} customers...` : path === '/finance' ? 'Search invoices...' : 'Search records...'} bsSize="sm" aria-label={path === '/finance' ? 'Search invoices' : 'Search records'} /></div>
+         {path === '/finance' && <>
+           <Button color="primary" size="sm" className="btn-primary-custom" onClick={() => setInvoiceSearchText(query)}><FiSearch className="me-1" />Search</Button>
+           <div className="filter-select"><FiFilter size={15} /><Input type="select" bsSize="sm" value={invoiceStatusFilter} onChange={(event) => setInvoiceStatusFilter(event.target.value)} aria-label="Filter invoices by payment status"><option>All status</option><option>Paid</option><option>Partially paid</option><option>Overdue</option><option>Not paid</option></Input></div>
+           <Input className="invoice-sort-select" type="select" bsSize="sm" value={invoiceSort} onChange={(event) => setInvoiceSort(event.target.value)} aria-label="Sort invoices"><option value="newest">Created date: newest first</option><option value="oldest">Created date: oldest first</option><option value="amount-high">Amount: high to low</option></Input>
+         </>}
+         {path === '/bookings' && <div className="filter-select"><FiUsers size={15} /><Input type="select" bsSize="sm" value={bookingCustomerFilter} onChange={(event) => setBookingCustomerFilter(event.target.value)} aria-label="Filter bookings by customer and company"><option value="">All customers and companies</option>{bookingCustomerOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</Input></div>}
+         {user.role === 'super_admin' && <div className="filter-select"><FiFilter size={15} /><Input type="select" bsSize="sm" value={branch} onChange={(event) => { setBranch(event.target.value); setBookingCustomerFilter(''); }}><option>All branches</option>{BRANCHES.map((item) => <option key={item}>{item}</option>)}</Input></div>}
+       </div>
+     </div>
      {loading ? (
        <div className="text-center py-4">Loading {config.title.toLowerCase()}...</div>
      ) : (
        <DataTable
          columns={columns}
-         rows={visibleRows}
+         rows={invoiceTableRows}
          rowKey="_recordId"
          emptyMessage={
            path === '/customers'
@@ -870,15 +1148,259 @@ export default function PageContent({ path, user }) {
      isOpen={modalOpen}
      toggle={() => setModalOpen(false)}
      centered
-     size={config.cols.filter((column) => column.key !== 'id' && column.form !== false).length >= 4 ? 'lg' : undefined}
+     size={path === '/complaints' && !editingId ? 'lg' : config.cols.filter((column) => column.key !== 'id' && column.form !== false).length >= 4 ? 'lg' : undefined}
+     className={`${path === '/finance' && !editingId ? 'invoice-create-modal' : ''} ${path === '/complaints' && !editingId ? 'complaint-create-modal' : ''} ${recordCreateModal ? 'record-create-modal' : ''}`}
    >
-     <ModalHeader toggle={() => setModalOpen(false)}>{editingId ? `Edit ${config.title.toLowerCase()} record` : config.action}</ModalHeader>
+     <ModalHeader
+       toggle={() => setModalOpen(false)}
+       className={`${path === '/complaints' && !editingId ? 'complaint-create-modal-header' : ''} ${recordCreateModal ? 'record-create-modal-header' : ''}`}
+     >
+       {path === '/complaints' && !editingId ? (
+         <div className="complaint-create-modal-title">
+           <span className="complaint-create-title-icon"><FiMessageCircle /></span>
+           <div>
+             <div className="complaint-create-title-line"><span>Raise Complaint</span><span className="customer-create-new-badge">NEW</span></div>
+             <small>Tell us what happened and we’ll route it to the right team.</small>
+           </div>
+         </div>
+       ) : recordCreateModal ? (
+         <div className="user-account-modal-title">
+           <span className="customer-create-title-icon"><FiFileText /></span>
+           <div>
+             <div className="customer-create-title-line">
+               <span>{editingId ? `Edit ${config.title.toLowerCase()} record` : config.action}</span>
+               {!editingId && <span className="customer-create-new-badge">NEW</span>}
+             </div>
+             <small>{recordCreateModalCopy[path].description}</small>
+           </div>
+         </div>
+       ) : editingId ? `Edit ${config.title.toLowerCase()} record` : config.action}
+     </ModalHeader>
      <ModalBody><Form
        onSubmit={saveRecord}
        noValidate
-       className={config.cols.filter((column) => column.key !== 'id' && column.form !== false).length >= 4 ? 'modal-compact-form' : ''}
+       className={`${recordCreateModal ? 'record-create-form' : config.cols.filter((column) => column.key !== 'id' && column.form !== false).length >= 4 ? 'modal-compact-form' : ''} ${path === '/complaints' && !editingId ? 'complaint-create-form' : ''}`}
      >
-       {config.cols.filter((column) => column.key !== 'id' && column.form !== false).map((column) => {
+       {recordCreateModal && (
+         <div className="customer-create-card-heading record-create-form-heading">
+           <div className="customer-create-section-icon"><FiFileText /></div>
+           <div>
+             <h2>{recordCreateModalCopy[path].heading}</h2>
+             <p>{recordCreateModalCopy[path].description}</p>
+           </div>
+           <span className="customer-create-section-tag">{recordCreateModalCopy[path].tag}</span>
+         </div>
+       )}
+       {path === '/complaints' && !editingId ? (
+         <div className="complaint-create-layout">
+           <section className="customer-create-card">
+             <div className="customer-create-card-heading">
+               <div className="customer-create-section-icon"><FiMessageCircle /></div>
+               <div><h2>Complaint Information</h2><p>Customer issue and support priority</p></div>
+               <span className="customer-create-section-tag">SUPPORT TICKET</span>
+             </div>
+             <div className="customer-create-card-body">
+               <div className="complaint-create-grid">
+                 <div className="customer-create-field">
+                   <label className="customer-create-label" htmlFor="complaint-customer">Customer <span className="required-star"> *</span></label>
+                   {user.role === 'customer' ? (
+                     <Input id="complaint-customer" value={form.customer || user.name || ''} readOnly />
+                   ) : (
+                     <>
+                     <Input
+                       id="complaint-customer"
+                       type="select"
+                       value={form.customerId || ''}
+                       invalid={Boolean(formErrors.customer)}
+                       disabled={complaintCustomerLoading}
+                       onChange={(event) => {
+                         const selectedCustomer = complaintCustomers.find((item) =>
+                           String(complaintCustomerId(item)) === event.target.value ||
+                           String(item.name || item.full_name || item.fullName) === event.target.value
+                         );
+                         setForm((current) => ({
+                           ...current,
+                           customerId: event.target.value,
+                           customer: selectedCustomer ? complaintCustomerName(selectedCustomer) : '',
+                         }));
+                         if (formErrors.customer) setFormErrors((current) => ({ ...current, customer: null }));
+                       }}
+                     >
+                       <option value="">{complaintCustomerLoading ? 'Loading customers...' : 'Select customer'}</option>
+                       {complaintCustomers.map((item, index) => {
+                         const value = complaintCustomerId(item) || item.name || item.full_name || item.email || `customer-${index}`;
+                         return <option key={value} value={value}>{complaintCustomerName(item)}</option>;
+                       })}
+                     </Input>
+                     {isComplaintManager && <Button
+                       type="button"
+                       color="link"
+                       size="sm"
+                       className="p-0 mt-1"
+                       onClick={() => {
+                         setCustomerQuickCreateTarget('complaint');
+                         setCustomerQuickCreateOpen(true);
+                       }}
+                     >
+                       <FiPlus className="me-1" />Add customer
+                     </Button>}
+                     </>
+                   )}
+                   {formErrors.customer && <FormFeedback className="d-block">{formErrors.customer}</FormFeedback>}
+                 </div>
+                 <div className="customer-create-field">
+                   <label className="customer-create-label" htmlFor="complaint-branch">Branch <span className="required-star"> *</span></label>
+                   <Input
+                     id="complaint-branch"
+                     type="select"
+                     value={form.branch || BRANCHES[0]}
+                     disabled={!isSuperAdmin}
+                     invalid={Boolean(formErrors.branch)}
+                     onChange={(event) => setForm((current) => ({ ...current, branch: event.target.value }))}
+                   >
+                     {(isSuperAdmin ? BRANCHES : [user.branch || BRANCHES[0]]).map((item) => <option key={item}>{item}</option>)}
+                   </Input>
+                   {formErrors.branch && <FormFeedback>{formErrors.branch}</FormFeedback>}
+                 </div>
+                 <div className="customer-create-field">
+                   <label className="customer-create-label" htmlFor="complaint-priority">Priority</label>
+                   <Input
+                     id="complaint-priority"
+                     type="select"
+                     value={form.priority || 'MEDIUM'}
+                     onChange={(event) => setForm((current) => ({ ...current, priority: event.target.value }))}
+                   >
+                     {['LOW', 'MEDIUM', 'HIGH', 'URGENT'].map((priority) => <option key={priority} value={priority}>{priority.charAt(0) + priority.slice(1).toLowerCase()}</option>)}
+                   </Input>
+                 </div>
+                 <div className="customer-create-field complaint-create-issue-field">
+                   <label className="customer-create-label" htmlFor="complaint-issue">Issue <span className="required-star"> *</span></label>
+                   <Input
+                     id="complaint-issue"
+                     type="textarea"
+                     rows="4"
+                     value={form.issue || ''}
+                     invalid={Boolean(formErrors.issue)}
+                     maxLength="2000"
+                     placeholder="Describe the issue you need help with..."
+                     onChange={(event) => {
+                       setForm((current) => ({ ...current, issue: event.target.value }));
+                       if (formErrors.issue) setFormErrors((current) => ({ ...current, issue: null }));
+                     }}
+                   />
+                   {formErrors.issue && <FormFeedback>{formErrors.issue}</FormFeedback>}
+                 </div>
+                 <div className="complaint-create-meta">
+                   <span>Created <strong>{form.date || 'Today'}</strong></span>
+                   <span>Status <strong className="complaint-create-open-status">Open on submission</strong></span>
+                 </div>
+               </div>
+             </div>
+           </section>
+           <footer className="customer-create-footer complaint-create-footer">
+             <span>We’ll follow up as soon as possible.</span>
+             <div>
+               <Button type="button" className="customer-create-cancel" onClick={() => setModalOpen(false)}>Cancel</Button>
+               <Button type="submit" className="customer-create-save" disabled={saving || complaintCustomerLoading}>
+                 {saving ? <><Spinner size="sm" /> Submitting...</> : <><FiMessageCircle /> Raise Complaint</>}
+               </Button>
+             </div>
+           </footer>
+         </div>
+       ) : path === '/finance' && !editingId ? (
+         <div className="invoice-create-layout">
+           <Row className="g-3">
+             <Col md="6" xl="4">
+               <FormGroup>
+                 <Label for="invoice-customer">Customer <span className="text-danger">*</span></Label>
+                 <Input
+                   id="invoice-customer"
+                   type="select"
+                   value={form.customerId || ''}
+                   invalid={Boolean(formErrors.customer)}
+                   disabled={invoiceCustomerLoading}
+                   onChange={(event) => {
+                     const selectedCustomer = invoiceCustomers.find((item) => String(invoiceCustomerId(item)) === event.target.value);
+                     setForm((current) => ({ ...current, customerId: event.target.value, customer: selectedCustomer ? invoiceCustomerName(selectedCustomer) : '' }));
+                     if (formErrors.customer) setFormErrors((current) => ({ ...current, customer: null }));
+                   }}
+                 >
+                   <option value="">{invoiceCustomerLoading ? 'Loading customers...' : 'Select customer'}</option>
+                   {invoiceCustomers.map((item) => <option key={invoiceCustomerId(item)} value={invoiceCustomerId(item)}>{invoiceCustomerName(item)}</option>)}
+                 </Input>
+                 {isManager && <Button
+                   type="button"
+                   color="link"
+                   size="sm"
+                   className="p-0 mt-1"
+                   onClick={() => {
+                     setCustomerQuickCreateTarget('invoice');
+                     setCustomerQuickCreateOpen(true);
+                   }}
+                 >
+                   <FiPlus className="me-1" />Add customer
+                 </Button>}
+                 {formErrors.customer && <FormFeedback>{formErrors.customer}</FormFeedback>}
+               </FormGroup>
+             </Col>
+             <Col md="3" xl="2"><FormGroup><Label>Invoice date</Label><Input type="date" value={form.date || ''} onChange={(event) => setForm((current) => ({ ...current, date: event.target.value }))} /></FormGroup></Col>
+             <Col md="3" xl="2"><FormGroup><Label>Invoice number</Label><Input value="Generated on save" readOnly /></FormGroup></Col>
+             <Col md="3" xl="2"><FormGroup><Label>Due date</Label><Input type="date" value={form.due_date || ''} onChange={(event) => setForm((current) => ({ ...current, due_date: event.target.value }))} required /></FormGroup></Col>
+             <Col md="3" xl="2"><FormGroup><Label>Currency</Label><Input value="INR (₹)" readOnly /></FormGroup></Col>
+             <Col md="3" xl="2"><FormGroup><Label>Payment terms</Label><Input type="select" value={form.paymentTerms || 'Cash'} onChange={(event) => setForm((current) => ({ ...current, paymentTerms: event.target.value }))}>{['Cash', 'Due on Receipt', 'Net 15', 'Net 30', 'Net 45', 'Net 60'].map((term) => <option key={term}>{term}</option>)}</Input></FormGroup></Col>
+             <Col md="3" xl="2"><FormGroup><Label>Branch</Label><Input type="select" value={form.branch || user.branch || BRANCHES[0]} disabled={!isSuperAdmin} onChange={(event) => setForm((current) => ({ ...current, branch: event.target.value }))}>{(isSuperAdmin ? BRANCHES : [user.branch || BRANCHES[0]]).map((item) => <option key={item}>{item}</option>)}</Input></FormGroup></Col>
+             <Col md="3" xl="2"><FormGroup><Label>Salesperson</Label><Input value={user.name || user.fullName || user.email || 'NanoSpace team'} readOnly /></FormGroup></Col>
+             <Col xs="12"><FormGroup><Label>Notes</Label><Input type="textarea" rows="2" value={form.notes || ''} onChange={(event) => setForm((current) => ({ ...current, notes: event.target.value }))} placeholder="Optional invoice notes..." /></FormGroup></Col>
+           </Row>
+
+           <div className="invoice-create-items">
+             <div className="table-responsive">
+               <table className="table align-middle mb-0">
+                 <thead><tr><th>#</th><th>Product / description</th><th className="text-center">Quantity</th><th className="text-end">Unit price</th><th className="text-end">Total</th></tr></thead>
+                 <tbody>
+                   {invoiceItems.map((item, index) => (
+                     <tr key={item.key}>
+                       <td>{index + 1}</td>
+                       <td>
+                         <Input value={item.description} invalid={Boolean(formErrors.item)} placeholder="Enter item or service" onChange={(event) => { setInvoiceItems((current) => current.map((entry) => entry.key === item.key ? { ...entry, description: event.target.value } : entry)); if (formErrors.item) setFormErrors((current) => ({ ...current, item: null })); }} />
+                       </td>
+                       <td className="text-center"><Input type="number" min="1" step="1" value={item.quantity} invalid={Boolean(formErrors.quantity)} onChange={(event) => { setInvoiceItems((current) => current.map((entry) => entry.key === item.key ? { ...entry, quantity: event.target.value } : entry)); if (formErrors.quantity) setFormErrors((current) => ({ ...current, quantity: null })); }} aria-label={`Quantity for invoice item ${index + 1}`} /></td>
+                       <td className="text-end"><Input type="number" min="0" step="0.01" value={item.rate} invalid={Boolean(formErrors.rate)} placeholder="0.00" onChange={(event) => { setInvoiceItems((current) => current.map((entry) => entry.key === item.key ? { ...entry, rate: event.target.value } : entry)); if (formErrors.rate) setFormErrors((current) => ({ ...current, rate: null })); }} aria-label={`Unit price for invoice item ${index + 1}`} /></td>
+                       <td className="text-end"><strong>{formatInvoiceMoney((Number(item.quantity) || 0) * (Number(item.rate) || 0))}</strong></td>
+                     </tr>
+                   ))}
+                 </tbody>
+               </table>
+             </div>
+             <div className="invoice-create-item-actions"><Button color="light" type="button" onClick={() => setInvoiceItems((current) => [...current, { key: `invoice-item-${Date.now()}-${current.length}`, description: '', quantity: '1', rate: '' }])}><FiPlus /> Add line</Button><span>GST included in total at 18%</span></div>
+           </div>
+
+           <div className="invoice-create-summary">
+             <section className="invoice-payment-section">
+               <div className="invoice-payment-heading"><span className="invoice-payment-icon"><FiFileText /></span><div><strong>Payment at invoice creation</strong><small>Record an initial payment or leave the invoice unpaid.</small></div></div>
+               <Label className="invoice-payment-label">Payment status</Label>
+               <div className="invoice-payment-options">
+                 {[['unpaid', 'Unpaid', 'No payment received'], ['partial', 'Partial', 'Part payment'], ['paid', 'Fully paid', 'Complete payment']].map(([value, title, caption]) => (
+                   <label className={`invoice-payment-option ${invoicePaymentMode === value ? 'selected' : ''}`} key={value}>
+                     <Input type="radio" name="invoice-payment-status" value={value} checked={invoicePaymentMode === value} onChange={() => { setInvoicePaymentMode(value); if (formErrors.payment) setFormErrors((current) => ({ ...current, payment: null })); }} />
+                     <span><strong>{title}</strong><small>{caption}</small></span>
+                   </label>
+                 ))}
+               </div>
+               {invoicePaymentMode === 'partial' && <FormGroup className="invoice-partial-amount"><Label for="invoice-paid-amount">Payment received (₹)</Label><Input id="invoice-paid-amount" type="number" min="0.01" max={invoiceTotal} step="0.01" value={invoicePaymentAmount} invalid={Boolean(formErrors.payment)} onChange={(event) => setInvoicePaymentAmount(event.target.value)} />{formErrors.payment && <FormFeedback>{formErrors.payment}</FormFeedback>}</FormGroup>}
+               <small className="invoice-payment-help">A receipt can be recorded after the invoice is created.</small>
+             </section>
+             <section className="invoice-create-totals">
+               <div><span>Sub total</span><strong>{formatInvoiceMoney(invoiceSubtotal)}</strong></div>
+               <div><span>GST (18%)</span><strong>{formatInvoiceMoney(invoiceTax)}</strong></div>
+               <div className="invoice-grand-total"><span>Total</span><strong>{formatInvoiceMoney(invoiceTotal)}</strong></div>
+               {invoicePaid > 0 && <div><span>Payment received</span><strong>{formatInvoiceMoney(invoicePaid)}</strong></div>}
+               <div><span>Balance due</span><strong>{formatInvoiceMoney(invoiceTotal - invoicePaid)}</strong></div>
+             </section>
+           </div>
+           <div className="modal-compact-form-actions d-flex justify-content-end gap-2 mt-3"><Button color="light" type="button" onClick={() => setModalOpen(false)}>Cancel</Button><Button color="primary" className="btn-primary-custom" type="submit" disabled={saving || invoiceCustomerLoading}>{saving ? 'Saving...' : 'Save invoice'}</Button></div>
+         </div>
+       ) : config.cols.filter((column) => column.key !== 'id' && column.form !== false).map((column) => {
          const key = column.key;
          const statusOnlyApi = isApiEnabled && ['/bookings', '/complaints', '/quotations'].includes(path);
          const locked = ((key === 'name' || key === 'customer' || key === 'email') && ['customer', 'employee'].includes(user.role)) ||
@@ -916,10 +1438,10 @@ export default function PageContent({ path, user }) {
                setForm({ ...form, [key]: event.target.value });
                if (formErrors[key]) setFormErrors({ ...formErrors, [key]: null });
              }}
-           />
-           {formErrors[key] && <FormFeedback>{formErrors[key]}</FormFeedback>}
+             />
+             {formErrors[key] && <FormFeedback>{formErrors[key]}</FormFeedback>}
          </FormGroup>;
-         if (key === 'role') return <FormGroup key={key}><Label for={`record-${key}`}>{column.label} {user.role === 'super_admin' ? <Badge color="primary" className="ms-1">Editable</Badge> : null}</Label><Input id={`record-${key}`} type="select" value={form[key] || 'employee'} disabled={user.role !== 'super_admin'} onChange={(event) => setForm({ ...form, [key]: event.target.value })}><option value="super_admin">Super Admin</option><option value="branch_admin">Branch Admin</option><option value="reception_admin">Reception Admin</option><option value="employee">Employee</option><option value="customer">Customer</option></Input></FormGroup>;
+         if (key === 'role') return <FormGroup key={key}><Label for={`record-${key}`}>{column.label} {user.role === 'super_admin' && path !== '/employees' ? <Badge color="primary" className="ms-1">Editable</Badge> : null}</Label><Input id={`record-${key}`} type="select" value={form[key] || 'employee'} disabled={user.role !== 'super_admin' || path === '/employees'} onChange={(event) => setForm({ ...form, [key]: event.target.value })}>{path === '/employees' ? <option value="employee">Employee</option> : <><option value="super_admin">Super Admin</option><option value="branch_admin">Branch Admin</option><option value="reception_admin">Reception Admin</option><option value="employee">Employee</option><option value="customer">Customer</option></>}</Input></FormGroup>;
          if (path === '/customers' && key === 'plan') {
            const membershipOptions = form.plan && !customerMembershipOptions.includes(form.plan)
              ? [form.plan, ...customerMembershipOptions]
@@ -984,13 +1506,14 @@ export default function PageContent({ path, user }) {
              invalid={Boolean(formErrors[key])}
              maxLength="300"
              value={form[key] ?? ''}
-             disabled={locked}
+             disabled={locked || (path === '/customers' && key === 'email' && Boolean(editingId))}
              onChange={(event) => {
                setForm({ ...form, [key]: event.target.value });
                if (formErrors[key]) setFormErrors({ ...formErrors, [key]: null });
              }}
            />
            {formErrors[key] && <FormFeedback>{formErrors[key]}</FormFeedback>}
+           {path === '/customers' && key === 'email' && editingId && <small className="customer-create-hint">Email cannot be changed after account creation.</small>}
          </FormGroup>;
        })}
        {path === '/customers' && (
@@ -1000,12 +1523,13 @@ export default function PageContent({ path, user }) {
              <Input
                id="record-phone"
                type="tel"
-               maxLength="40"
+               inputMode="numeric"
+               maxLength="15"
                required={!editingId}
                invalid={Boolean(formErrors.phone)}
                value={form.phone ?? ''}
                onChange={(event) => {
-                 setForm({ ...form, phone: event.target.value });
+                 setForm({ ...form, phone: event.target.value.replace(/\D/g, '').slice(0, 15) });
                  if (formErrors.phone) setFormErrors({ ...formErrors, phone: null });
                }}
              />
@@ -1067,8 +1591,63 @@ export default function PageContent({ path, user }) {
            </FormGroup>
          </>
        )}
-       <div className="modal-compact-form-actions d-flex justify-content-end gap-2"><Button color="light" type="button" onClick={() => setModalOpen(false)}>Cancel</Button><Button color="primary" className="btn-primary-custom" type="submit" disabled={saving}>{saving ? 'Saving...' : 'Save record'}</Button></div>
+       {recordCreateModal ? (
+         <footer className="customer-create-footer record-create-form-footer">
+           <span>Review the details before saving.</span>
+           <div>
+             <Button type="button" className="customer-create-cancel" onClick={() => setModalOpen(false)}>Cancel</Button>
+             <Button type="submit" className="customer-create-save" disabled={saving}>
+               {saving ? <Spinner size="sm" /> : <FiCheckCircle />}
+               {saving ? 'Saving...' : 'Save Record'}
+             </Button>
+           </div>
+         </footer>
+       ) : (path !== '/finance' || editingId) && !(path === '/complaints' && !editingId) && <div className="modal-compact-form-actions d-flex justify-content-end gap-2"><Button color="light" type="button" onClick={() => setModalOpen(false)}>Cancel</Button><Button color="primary" className="btn-primary-custom" type="submit" disabled={saving}>{saving ? 'Saving...' : 'Save record'}</Button></div>}
      </Form></ModalBody>
+   </Modal>
+   <Modal isOpen={detailOpen && path === '/finance'} toggle={() => setDetailOpen(false)} centered size="md" className="invoice-details-modal">
+     {detailRecord && (
+       <>
+         <ModalHeader toggle={() => setDetailOpen(false)}>Invoice Details</ModalHeader>
+         <ModalBody>
+           {invoiceDetailError && <Alert color="danger" toggle={() => setInvoiceDetailError('')}>{invoiceDetailError}</Alert>}
+           <div className="invoice-detail-grid">
+             <div><span>Invoice Number</span><strong>{detailRecord.invoice_number || detailRecord.id || '—'}</strong></div>
+             <div><span>Status</span><Badge className={`invoice-status-badge status-${getInvoicePaymentStatus(detailRecord).toLowerCase().replace(/\s+/g, '-')}`}>{getInvoicePaymentStatus(detailRecord)}</Badge></div>
+             <div><span>Customer</span><strong>{detailRecord.customer_name || detailRecord.customer || '—'}</strong></div>
+             <div><span>Invoice Amount</span><strong>{formatInvoiceMoney(detailRecord.total_amount ?? detailRecord.amount)}</strong></div>
+             <div><span>Invoice Date</span><strong>{detailRecord.issue_date ? new Date(`${String(detailRecord.issue_date).slice(0, 10)}T00:00:00`).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', year: 'numeric' }) : '—'}</strong></div>
+             <div><span>Due Date</span><strong>{detailRecord.due_date ? new Date(`${String(detailRecord.due_date).slice(0, 10)}T00:00:00`).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', year: 'numeric' }) : '—'}</strong></div>
+             <div><span>Payment Status</span><strong>{Number(detailRecord.paid_amount || 0) > 0 ? `Paid ${formatInvoiceMoney(detailRecord.paid_amount)}` : 'Not paid'}</strong></div>
+           </div>
+           <div className="invoice-account-summary">
+             <span>Customer Account Summary</span>
+             <strong>Receivables: {formatInvoiceMoney(rows.filter((invoice) => (invoice.customer_id || invoice.customer) === (detailRecord.customer_id || detailRecord.customer)).reduce((sum, invoice) => sum + Math.max(0, Number(invoice.total_amount || 0) - Number(invoice.paid_amount || 0)), 0))}</strong>
+             <small>Total invoiced {formatInvoiceMoney(rows.filter((invoice) => (invoice.customer_id || invoice.customer) === (detailRecord.customer_id || detailRecord.customer)).reduce((sum, invoice) => sum + (Number(invoice.total_amount || 0) || 0), 0))} · Total paid {formatInvoiceMoney(rows.filter((invoice) => (invoice.customer_id || invoice.customer) === (detailRecord.customer_id || detailRecord.customer)).reduce((sum, invoice) => sum + (Number(invoice.paid_amount || 0) || 0), 0))}</small>
+           </div>
+           <div className="invoice-created-by">
+             <span className="invoice-created-avatar"><FiUsers /></span>
+             <div><small>Created by</small><strong>{detailRecord.created_by_name || detailRecord.created_by || user.name || user.fullName || 'NanoSpace team'}</strong><small>{detailRecord.created_at ? new Date(detailRecord.created_at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : 'Invoice record'}</small></div>
+           </div>
+         </ModalBody>
+         <ModalFooter className="invoice-detail-actions">
+           <Button className="invoice-action-pdf" onClick={() => openInvoicePdf('view')} disabled={Boolean(invoiceDetailBusy)}><FiEye />View PDF</Button>
+           <Button className="invoice-action-pdf" onClick={() => openInvoicePdf('download')} disabled={Boolean(invoiceDetailBusy)}><FiDownload />Download PDF</Button>
+           <Button className="invoice-action-print" onClick={() => openInvoicePdf('print')} disabled={Boolean(invoiceDetailBusy)}><FiPrinter />Print</Button>
+           <Button className="invoice-action-email" onClick={sendInvoiceWhatsApp}><FiMessageCircle />Send WhatsApp</Button>
+           <Button className="invoice-action-email" onClick={() => {
+             if (detailRecord.customer_email) {
+               const subject = encodeURIComponent(`Invoice ${detailRecord.invoice_number || detailRecord.id} from NanoSpace`);
+               const body = encodeURIComponent(`Hello ${detailRecord.customer_name || detailRecord.customer || ''},\n\nPlease find the invoice details below:\nInvoice: ${detailRecord.invoice_number || detailRecord.id}\nAmount due: ${formatInvoiceMoney(Math.max(0, Number(detailRecord.total_amount || 0) - Number(detailRecord.paid_amount || 0)))}\nDue date: ${detailRecord.due_date || '—'}\n\nThank you.`);
+               window.location.href = `mailto:${encodeURIComponent(detailRecord.customer_email)}?subject=${subject}&body=${body}`;
+             } else {
+               setInvoiceDetailError('A customer email address is not available for this invoice.');
+             }
+           }}><FiMail />Send Email</Button>
+           <Button className="invoice-action-view" onClick={() => openInvoicePdf('view')} disabled={Boolean(invoiceDetailBusy)}><FiEye />View Invoice</Button>
+         </ModalFooter>
+       </>
+     )}
    </Modal>
    <Modal isOpen={branchPaymentOpen} toggle={() => !branchPaymentSaving && setBranchPaymentOpen(false)} centered>
      <Form onSubmit={saveBranchPaymentSettings}>
@@ -1168,6 +1747,36 @@ export default function PageContent({ path, user }) {
        )}
      </ModalBody>
    </Modal>
+   <CustomerQuickCreateModal
+     key={`${customerQuickCreateOpen}-${form.branch || ''}`}
+     isOpen={customerQuickCreateOpen}
+     onClose={() => setCustomerQuickCreateOpen(false)}
+     user={user}
+     branch={form.branch}
+     onCreated={(customer) => {
+       if (customerQuickCreateTarget === 'invoice') {
+         const customerId = invoiceCustomerId(customer);
+         setInvoiceCustomers((current) => [customer, ...current.filter((item) =>
+           String(invoiceCustomerId(item)) !== String(customerId)
+         )]);
+         setForm((current) => ({
+           ...current,
+           customerId: String(customerId || customer.email || ''),
+           customer: invoiceCustomerName(customer),
+         }));
+       } else if (customerQuickCreateTarget === 'complaint') {
+         const customerId = String(complaintCustomerId(customer) || customer.email || '');
+         setComplaintCustomers((current) => [customer, ...current.filter((item) =>
+           String(complaintCustomerId(item) || item.email) !== String(customerId)
+         )]);
+         setForm((current) => ({
+           ...current,
+           customerId,
+           customer: complaintCustomerName(customer),
+         }));
+       }
+     }}
+   />
    <DeleteConfirmModal
       isOpen={Boolean(recordToDelete)}
       toggle={() => setRecordToDelete(null)}

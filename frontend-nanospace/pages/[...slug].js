@@ -4,6 +4,8 @@ import { useRouter } from 'next/router';
 import { Alert } from 'reactstrap';
 import AppLayout from '../components/layout/AppLayout';
 import PageContent from '../components/records/PageContent';
+import InvoiceBuilder from '../components/records/InvoiceBuilder';
+import CustomerCreatePage from '../components/customers/CustomerCreatePage';
 import { useAuth } from '../context/AuthContext';
 import BookingExperience from '../components/bookings/BookingExperience';
 import QuotationBuilder from '../components/quotations/QuotationBuilder';
@@ -23,11 +25,24 @@ export default function DynamicPage() {
   const { user, ready } = useAuth();
   const path = `/${Array.isArray(router.query.slug) ? router.query.slug.join('/') : ''}`;
   const menu = user ? getMenuForRole(user.role) : [];
+  const canAccessQuotations = menu.some((group) => group.items.some((item) => item.path === '/quotations')) &&
+    !['customer', 'employee'].includes(user?.role);
+  const canAccessFinance = menu.some((group) => group.items.some((item) => item.path === '/finance'));
+  const canCreateCustomer = menu.some((group) => group.items.some((item) => item.path === '/customers')) &&
+    ['super_admin', 'branch_admin', 'reception_admin'].includes(user?.role);
   const isAllowedRoute = menu.some((group) => group.items.some((item) => item.path === path)) ||
+    (path === '/quotations/new' && canAccessQuotations) ||
+    (path === '/finance/new' && canAccessFinance) ||
+    (path === '/customers/new' && canCreateCustomer) ||
     (['/new-booking', '/in-person-booking', '/book-workspace'].includes(path) && ['super_admin', 'branch_admin', 'reception_admin', 'customer'].includes(user?.role));
 
   useEffect(() => {
-    if (ready && user && router.isReady && !isAllowedRoute) router.replace('/dashboard');
+    if (!ready || !router.isReady) return;
+    if (!user) {
+      router.replace('/');
+      return;
+    }
+    if (!isAllowedRoute) router.replace('/dashboard');
   }, [isAllowedRoute, ready, router, user]);
 
   if (!ready || !user || !router.isReady || !isAllowedRoute) return null;
@@ -36,10 +51,13 @@ export default function DynamicPage() {
     return <AppLayout><Alert color="warning">Your account has no branch assigned. Contact a Super Admin to configure your branch access.</Alert></AppLayout>;
   }
 
-  const title = path.split('/')[1]?.replace(/-/g, ' ') || 'NanoSpace';
+  const title = path === '/finance/new' ? 'New Invoice' : path === '/customers/new' ? 'Add New Customer' : path.split('/')[1]?.replace(/-/g, ' ') || 'NanoSpace';
   let content;
   if (path === '/in-person-booking' || path === '/new-booking' || path === '/book-workspace') content = <BookingExperience user={user} />;
-  else if (path === '/quotations' && !['customer', 'employee'].includes(user.role)) content = <><QuotationBuilder user={user} onSaved={() => setQuotationRefresh((current) => current + 1)} /><QuotationHistory user={user} refreshToken={quotationRefresh} /></>;
+  else if (path === '/quotations' && canAccessQuotations) content = <QuotationHistory user={user} refreshToken={quotationRefresh} />;
+  else if (path === '/quotations/new' && canAccessQuotations) content = <QuotationBuilder user={user} onSaved={() => setQuotationRefresh((current) => current + 1)} />;
+  else if (path === '/finance/new' && canAccessFinance) content = <InvoiceBuilder user={user} />;
+  else if (path === '/customers/new' && canCreateCustomer) content = <CustomerCreatePage user={user} />;
   else if (path === '/workspace') content = <WorkspaceManagement user={user} />;
   else if (path === '/documents') content = <KycDocumentsManagement user={user} />;
   else if (path === '/inventory') content = <InventoryManagement user={user} />;

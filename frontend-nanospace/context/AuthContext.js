@@ -107,6 +107,9 @@ export function useAuth() {
     if (!user) return { ok: false, message: 'You must be signed in to update your profile.' };
     const name = (profile.name || profile.fullName || '').trim();
     const email = (profile.email || '').trim().toLowerCase();
+    if (email && email !== String(user.email || '').trim().toLowerCase()) {
+      return { ok: false, message: 'Email address cannot be changed after account creation.' };
+    }
     const avatar = profile.avatar !== undefined ? profile.avatar : (user.avatar || null);
 
     if (!name) return { ok: false, message: 'Full name is required.' };

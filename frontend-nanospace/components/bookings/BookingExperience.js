@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Alert, Badge, Button, Card, CardBody, Col, Form, FormFeedback, FormGroup, Input, Label, Row } from 'reactstrap';
 import { Controller, useForm } from 'react-hook-form';
 import { useDispatch, useSelector } from 'react-redux';
-import { FiCalendar, FiMapPin, FiUsers, FiBriefcase, FiCheckCircle, FiArrowRight, FiZap, FiHome, FiHeadphones, FiMonitor, FiCoffee, FiShield, FiClock, FiCreditCard, FiExternalLink } from 'react-icons/fi';
+import { FiCalendar, FiMapPin, FiUsers, FiBriefcase, FiCheckCircle, FiArrowRight, FiZap, FiHome, FiHeadphones, FiMonitor, FiCoffee, FiShield, FiClock, FiCreditCard, FiExternalLink, FiPlus } from 'react-icons/fi';
 import WorkspaceFloorMap from '../workspace/WorkspaceFloorMap';
 import ConnectedNetwork from '../layout/ConnectedNetwork';
 import { branchFloors, PARKING_INVENTORY_ID, inventory as defaultInventory } from '../../data/inventory';
@@ -10,6 +10,7 @@ import { addBooking } from '../../store/slices/workspaceSlice';
 import { hydrateInventory } from '../../store/slices/inventorySlice';
 import { showSuccess, showError } from '../../utils/toast';
 import { api, getApiCollection, getApiErrorMessage, getApiPayload, isApiEnabled, normalizeApiCustomer, normalizeInventoryItem } from '../../services/api';
+import CustomerQuickCreateModal from '../customers/CustomerQuickCreateModal';
 
 const money = n => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(Number(n) || 0);
 const RAZORPAY_BOOKING_PAYMENT_URL = 'https://razorpay.me/@nanospaceinfraprivatelimited';
@@ -52,11 +53,13 @@ export default function BookingExperience({ user }) {
   const inventory = useSelector((state) => state.inventory);
   const localBookings = useSelector((state) => state.workspace.bookings);
   const isCustomer = user?.role === 'customer';
+  const canCreateCustomers = ['super_admin', 'branch_admin', 'reception_admin'].includes(String(user?.role || '').toLowerCase());
   const canChooseBranch = user.role === 'super_admin' || isCustomer;
   const defaultBranch = (user.branch && user.branch.toLowerCase() !== 'all branches')
     ? user.branch
     : user.role === 'super_admin' ? 'Nanakramguda' : 'KPHB';
   const [apiCustomers, setApiCustomers] = useState([]);
+  const [customerQuickCreateOpen, setCustomerQuickCreateOpen] = useState(false);
   const [apiNotice, setApiNotice] = useState('');
   const [apiBusy, setApiBusy] = useState(false);
   const [catalogueLoading, setCatalogueLoading] = useState(isApiEnabled);
@@ -161,7 +164,15 @@ export default function BookingExperience({ user }) {
         }
         if (!isCustomer) {
           const customerResult = await api.customers.list(canChooseBranch ? undefined : { branch: user.branch });
-          if (active) setApiCustomers(getApiCollection(customerResult).map(normalizeApiCustomer));
+          if (active) {
+            const loadedCustomers = getApiCollection(customerResult).map(normalizeApiCustomer);
+            setApiCustomers((current) => [
+              ...current.filter((item) => !loadedCustomers.some((loaded) =>
+                String(loaded.id) === String(item.id)
+              )),
+              ...loadedCustomers,
+            ]);
+          }
         } else {
           try {
             const customerResult = await api.customers.list();
@@ -983,6 +994,11 @@ export default function BookingExperience({ user }) {
                         </option>
                       ))}
                     </Input>
+                    {canCreateCustomers && (
+                      <Button type="button" color="link" size="sm" className="p-0 mt-1" onClick={() => setCustomerQuickCreateOpen(true)}>
+                        <FiPlus className="me-1" />Add customer
+                      </Button>
+                    )}
                   </FormGroup>
                 )}
 
@@ -1058,7 +1074,15 @@ export default function BookingExperience({ user }) {
                         name="phone"
                         control={control}
                         render={({ field }) => (
-                          <Input {...field} value={field.value || ''} placeholder="+91 98765 43210" />
+                          <Input
+                            {...field}
+                            type="tel"
+                            inputMode="numeric"
+                            maxLength="15"
+                            value={field.value || ''}
+                            placeholder="9876543210"
+                            onChange={(event) => field.onChange(event.target.value.replace(/\D/g, '').slice(0, 15))}
+                          />
                         )}
                       />
                     </FormGroup>
@@ -1242,6 +1266,25 @@ export default function BookingExperience({ user }) {
           </Col>
         </Row>
       </Form>
+      <CustomerQuickCreateModal
+        key={`${customerQuickCreateOpen}-${values.branch || defaultBranch}`}
+        isOpen={customerQuickCreateOpen}
+        onClose={() => setCustomerQuickCreateOpen(false)}
+        user={user}
+        branch={values.branch || defaultBranch}
+        onCreated={(customer) => {
+          const createdCustomer = normalizeApiCustomer(customer);
+          setApiCustomers((current) => [createdCustomer, ...current.filter((item) =>
+            String(item.id) !== String(createdCustomer.id)
+          )]);
+          setValue('customerId', String(createdCustomer.id), { shouldValidate: true, shouldDirty: true });
+          setValue('customerName', createdCustomer.name || '', { shouldValidate: true, shouldDirty: true });
+          setValue('email', createdCustomer.email || '', { shouldValidate: true, shouldDirty: true });
+          setValue('phone', createdCustomer.phone || '', { shouldValidate: true, shouldDirty: true });
+          if (canChooseBranch && createdCustomer.branch) setValue('branch', createdCustomer.branch);
+          clearErrors(['customerName', 'email', 'phone']);
+        }}
+      />
     </div>
   );
 }

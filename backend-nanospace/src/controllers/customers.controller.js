@@ -14,6 +14,7 @@ const gstinLookupLimiter = rateLimit({
   legacyHeaders: false,
 });
 const gstinPattern = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+const phonePattern = /^\d{7,15}$/;
 
 router.get('/', ah(async (req, res) => {
   const { role, id, branch_id } = req.user;
@@ -128,6 +129,9 @@ router.post('/', allowRoles('SUPER_ADMIN', 'BRANCH_ADMIN', 'RECEPTION_ADMIN'), a
     return res.status(400).json({ error: 'A valid customer email address is required.' });
   }
   if (!normalizedPhone) return res.status(400).json({ error: 'A customer phone number is required.' });
+  if (!phonePattern.test(normalizedPhone)) {
+    return res.status(400).json({ error: 'Please enter a valid phone number using 7 to 15 digits only.' });
+  }
   if (!Number.isFinite(normalizedAdvance) || normalizedAdvance < 0) {
     return res.status(400).json({ error: 'Advance paid must be a non-negative amount.' });
   }
@@ -228,6 +232,23 @@ router.get('/:id', ah(async (req, res) => {
 router.patch('/:id', ah(async (req, res) => {
   const { role, id, branch_id } = req.user;
   const { fullName, email, phone, companyName, gstin, panNumber, address, plan, advanceAmount, status } = req.body;
+  if (phone !== undefined && !phonePattern.test(String(phone).trim())) {
+    return res.status(400).json({ error: 'Please enter a valid phone number using 7 to 15 digits only.' });
+  }
+  let currentEmail;
+  if (email) {
+    const currentCustomer = role === 'SUPER_ADMIN'
+      ? await pool.query('SELECT email FROM customers WHERE id = $1', [req.params.id])
+      : role === 'CUSTOMER'
+        ? await pool.query('SELECT email FROM customers WHERE id = $1 AND user_id = $2', [req.params.id, id])
+        : await pool.query('SELECT email FROM customers WHERE id = $1 AND branch_id = $2', [req.params.id, branch_id]);
+    if (!currentCustomer.rowCount) return res.status(404).json({ error: 'Customer not found.' });
+    currentEmail = currentCustomer.rows[0].email;
+    if (String(email).trim().toLowerCase() !== String(currentEmail || '').trim().toLowerCase()) {
+      return res.status(400).json({ error: 'Email address cannot be changed after account creation.' });
+    }
+  }
+  const immutableEmail = email ? currentEmail : null;
   const normalizedAdvance = advanceAmount === undefined ? null : Number(advanceAmount);
   if (normalizedAdvance !== null && (!Number.isFinite(normalizedAdvance) || normalizedAdvance < 0)) {
     return res.status(400).json({ error: 'Advance paid must be a non-negative amount.' });
@@ -256,7 +277,7 @@ router.patch('/:id', ah(async (req, res) => {
                status=COALESCE($11, status),
                updated_at=NOW()
            WHERE id=$1 RETURNING *`,
-          [req.params.id, fullName || null, email || null, phone || null, companyName || null, normalizedGstin ?? null, normalizedPan ?? null, address ?? null, plan || null, normalizedAdvance, statusVal]
+          [req.params.id, fullName || null, immutableEmail, phone || null, companyName || null, normalizedGstin ?? null, normalizedPan ?? null, address ?? null, plan || null, normalizedAdvance, statusVal]
         )
     : role === 'CUSTOMER'
         ? await pool.query(
@@ -271,7 +292,7 @@ router.patch('/:id', ah(async (req, res) => {
                  updated_at=NOW()
            WHERE id=$1 AND user_id=$2 RETURNING *`,
             [
-              req.params.id, id, fullName || null, email || null, phone || null, companyName || null,
+              req.params.id, id, fullName || null, immutableEmail, phone || null, companyName || null,
               gstin !== undefined, normalizedGstin ?? null,
               panNumber !== undefined, normalizedPan ?? null,
               address !== undefined, address === undefined ? null : String(address).trim(),
@@ -291,7 +312,7 @@ router.patch('/:id', ah(async (req, res) => {
                  status=COALESCE($12, status),
                  updated_at=NOW()
            WHERE id=$1 AND branch_id=$2 RETURNING *`,
-            [req.params.id, branch_id, fullName || null, email || null, phone || null, companyName || null, normalizedGstin ?? null, normalizedPan ?? null, address ?? null, plan || null, normalizedAdvance, statusVal]
+            [req.params.id, branch_id, fullName || null, immutableEmail, phone || null, companyName || null, normalizedGstin ?? null, normalizedPan ?? null, address ?? null, plan || null, normalizedAdvance, statusVal]
         );
 
   if (!result.rowCount) return res.status(404).json({ error: 'Customer not found.' });

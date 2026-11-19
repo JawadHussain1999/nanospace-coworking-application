@@ -609,6 +609,73 @@ async function sendQuotationEmail({ email, customerName, quotationNumber, quotat
   });
 }
 
+async function sendInvoiceEmail({ email, customerName, invoiceNumber, invoiceDate, dueDate, branchName, branchAddress, total, pdf }) {
+  const transport = getTransporter();
+  if (transport.isMock) {
+    throw new Error('SMTP is not configured. Set SMTP_USER and SMTP_PASS to send invoice emails.');
+  }
+
+  const user = (process.env.SMTP_USER || '').trim();
+  const fromAddress = process.env.EMAIL_FROM || `"NanoSpace Co-Working" <${user}>`;
+  const safe = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  }[character]));
+  const formattedTotal = Number(total || 0).toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const filename = `${String(invoiceNumber).replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
+
+  return transport.sendMail({
+    from: fromAddress,
+    to: email,
+    subject: `NanoSpace invoice ${invoiceNumber}`,
+    text: [
+      `Hello ${customerName || 'NanoSpace Customer'},`,
+      '',
+      `Please find attached your NanoSpace Co-Working invoice ${invoiceNumber}.`,
+      `Invoice date: ${invoiceDate}`,
+      `Due date: ${dueDate}`,
+      `Branch: ${branchName}`,
+      `Total: INR ${formattedTotal}`,
+      '',
+      'Regards,',
+      branchName,
+    ].join('\n'),
+    html: `
+      <div style="font-family:Arial,sans-serif;max-width:600px;margin:24px auto;color:#1c2b3d">
+        <div style="padding:24px;background:#18304e;color:#fff;border-radius:12px 12px 0 0">
+          <div style="font-size:12px;letter-spacing:1px">NANOSPACE CO-WORKING</div>
+          <h1 style="font-size:22px;margin:12px 0 0">Your invoice is ready</h1>
+        </div>
+        <div style="padding:24px;border:1px solid #d7e0eb;border-top:0;border-radius:0 0 12px 12px">
+          <p>Hello ${safe(customerName || 'NanoSpace Customer')},</p>
+          <p>Please find your NanoSpace Co-Working invoice attached as a PDF.</p>
+          <table style="width:100%;border-collapse:collapse;background:#f4f7fb">
+            <tr><td style="padding:10px">Invoice</td><td style="padding:10px;text-align:right"><strong>${safe(invoiceNumber)}</strong></td></tr>
+            <tr><td style="padding:10px">Invoice date</td><td style="padding:10px;text-align:right">${safe(invoiceDate)}</td></tr>
+            <tr><td style="padding:10px">Due date</td><td style="padding:10px;text-align:right">${safe(dueDate)}</td></tr>
+            <tr><td style="padding:10px">Branch</td><td style="padding:10px;text-align:right">${safe(branchName)}</td></tr>
+            ${branchAddress ? `<tr><td style="padding:10px">Address</td><td style="padding:10px;text-align:right">${safe(branchAddress)}</td></tr>` : ''}
+            <tr><td style="padding:10px"><strong>Total</strong></td><td style="padding:10px;text-align:right"><strong>INR ${formattedTotal}</strong></td></tr>
+          </table>
+          <p style="margin-top:24px">Please review the attached invoice and contact your branch if you have any questions.</p>
+          <p>Regards,<br><strong>${safe(branchName)}</strong>${branchAddress ? `<br>${safe(branchAddress)}` : ''}</p>
+        </div>
+      </div>
+    `,
+    attachments: [{
+      filename,
+      content: pdf,
+      contentType: 'application/pdf',
+    }],
+  });
+}
+
 module.exports = {
   sendOtpEmail,
   sendPasswordResetEmail,
@@ -618,4 +685,5 @@ module.exports = {
   sendCustomerBookingEmail,
   sendCustomerPaymentEmail,
   sendQuotationEmail,
+  sendInvoiceEmail,
 };

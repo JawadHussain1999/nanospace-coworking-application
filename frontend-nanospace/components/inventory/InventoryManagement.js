@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { Alert, Badge, Button, Card, Form, FormGroup, Input, Label, Modal, ModalBody, ModalHeader, Spinner } from 'reactstrap';
-import { FiEdit2, FiPlus, FiSearch } from 'react-icons/fi';
+import { FiCheckCircle, FiEdit2, FiFileText, FiPlus, FiSearch } from 'react-icons/fi';
 import DataTable from '../shared/DataTable';
 import { addInventoryItem, hydrateInventory, updateInventoryItem } from '../../store/slices/inventorySlice';
 import { showSuccess, showError } from '../../utils/toast';
@@ -195,10 +195,29 @@ export default function InventoryManagement({ user }) {
         )}
       </Card>
 
-      {canManage && <Modal isOpen={modalOpen} toggle={() => setModalOpen(false)} centered size="lg">
-        <ModalHeader toggle={() => setModalOpen(false)}>{editingId ? 'Edit inventory item' : 'Add inventory item'}</ModalHeader>
+      {canManage && <Modal isOpen={modalOpen} toggle={() => setModalOpen(false)} centered size="lg" className="inventory-create-modal">
+        <ModalHeader toggle={() => setModalOpen(false)} className="record-create-modal-header">
+          <div className="user-account-modal-title">
+            <span className="customer-create-title-icon"><FiFileText /></span>
+            <div>
+              <div className="customer-create-title-line">
+                <span>{editingId ? 'Edit inventory item' : 'Add inventory item'}</span>
+                {!editingId && <span className="customer-create-new-badge">NEW</span>}
+              </div>
+              <small>Manage an item in the shared inventory catalogue.</small>
+            </div>
+          </div>
+        </ModalHeader>
         <ModalBody>
-          <Form onSubmit={saveItem} className="modal-compact-form inventory-compact-form">
+          <Form onSubmit={saveItem} className="record-create-form inventory-compact-form">
+            <div className="customer-create-card-heading record-create-form-heading">
+              <div className="customer-create-section-icon"><FiFileText /></div>
+              <div>
+                <h2>Inventory Item Information</h2>
+                <p>Item description, pricing and availability</p>
+              </div>
+              <span className="customer-create-section-tag">INVENTORY</span>
+            </div>
             <FormGroup>
               <Label for="inventory-name">Item name</Label>
               <Input id="inventory-name" required maxLength="100" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="e.g. Meeting room" />
@@ -226,10 +245,16 @@ export default function InventoryManagement({ user }) {
                 <option>Inactive</option>
               </Input>
             </FormGroup>
-            <div className="modal-compact-form-actions d-flex justify-content-end gap-2">
-              <Button color="light" type="button" onClick={() => setModalOpen(false)}>Cancel</Button>
-              <Button color="primary" className="btn-primary-custom" type="submit" disabled={busy}>{busy ? <Spinner size="sm" className="me-2" /> : null}{editingId ? 'Save changes' : 'Add item'}</Button>
-            </div>
+            <footer className="customer-create-footer record-create-form-footer">
+              <span>Review the item details before saving.</span>
+              <div>
+                <Button type="button" className="customer-create-cancel" onClick={() => setModalOpen(false)}>Cancel</Button>
+                <Button type="submit" className="customer-create-save" disabled={busy}>
+                  {busy ? <Spinner size="sm" /> : <FiCheckCircle />}
+                  {busy ? 'Saving...' : editingId ? 'Save Changes' : 'Add Item'}
+                </Button>
+              </div>
+            </footer>
           </Form>
         </ModalBody>
       </Modal>}

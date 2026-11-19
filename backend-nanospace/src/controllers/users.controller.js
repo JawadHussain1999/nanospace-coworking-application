@@ -8,22 +8,28 @@ const { createPasswordSetupLink } = require('../utils/accountWelcome');
 const { sendAccountWelcomeEmail } = require('../utils/mailer');
 
 router.get('/', allowRoles('SUPER_ADMIN', 'BRANCH_ADMIN'), ah(async (req, res) => {
+  const role = req.query.role ? String(req.query.role).toUpperCase().replace(/[\s-]+/g, '_') : null;
+  const supportedRoles = ['SUPER_ADMIN', 'BRANCH_ADMIN', 'RECEPTION_ADMIN', 'EMPLOYEE', 'CUSTOMER'];
+  if (role && !supportedRoles.includes(role)) {
+    return res.status(400).json({ error: 'Invalid role filter.' });
+  }
   const result = req.user.role === 'SUPER_ADMIN'
     ? await pool.query(`
         SELECT u.id, u.full_name, u.email, u.role, u.branch_id, u.is_active, u.created_at, b.name AS branch_name,
                COALESCE(u.avatar, u.avatar_url) AS avatar, COALESCE(u.avatar_url, u.avatar) AS avatar_url
         FROM users u
         LEFT JOIN branches b ON b.id = u.branch_id
+        WHERE ($1::text IS NULL OR u.role = $1)
         ORDER BY u.created_at DESC
-      `)
+      `, [role])
     : await pool.query(`
         SELECT u.id, u.full_name, u.email, u.role, u.branch_id, u.is_active, u.created_at, b.name AS branch_name,
                COALESCE(u.avatar, u.avatar_url) AS avatar, COALESCE(u.avatar_url, u.avatar) AS avatar_url
         FROM users u
         LEFT JOIN branches b ON b.id = u.branch_id
-        WHERE u.branch_id = $1
+        WHERE u.branch_id = $1 AND ($2::text IS NULL OR u.role = $2)
         ORDER BY u.created_at DESC
-      `, [req.user.branch_id]);
+      `, [req.user.branch_id, role]);
 
   res.json({ data: result.rows });
 }));
@@ -148,6 +154,16 @@ router.patch('/:id', allowRoles('SUPER_ADMIN', 'BRANCH_ADMIN'), ah(async (req, r
   const avatarProvided = avatar !== undefined || avatarUrl !== undefined;
   const newAvatar = avatar !== undefined ? avatar : (avatarUrl !== undefined ? avatarUrl : null);
 
+  if (email) {
+    const currentUser = req.user.role === 'SUPER_ADMIN'
+      ? await pool.query('SELECT email FROM users WHERE id = $1', [req.params.id])
+      : await pool.query('SELECT email FROM users WHERE id = $1 AND branch_id = $2', [req.params.id, req.user.branch_id]);
+    if (!currentUser.rowCount) return res.status(404).json({ error: 'User not found.' });
+    if (String(email).trim().toLowerCase() !== String(currentUser.rows[0].email).trim().toLowerCase()) {
+      return res.status(400).json({ error: 'Email address cannot be changed after account creation.' });
+    }
+  }
+
   // Role validation and authorization
   let normRole = null;
   if (role) {
@@ -198,7 +214,7 @@ router.patch('/:id', allowRoles('SUPER_ADMIN', 'BRANCH_ADMIN'), ah(async (req, r
     [
       req.params.id,
       fName ? fName.trim() : null,
-      email ? email.trim().toLowerCase() : null,
+      null,
       normRole,
       Boolean(branchInput !== undefined),
       resolvedBranchId,

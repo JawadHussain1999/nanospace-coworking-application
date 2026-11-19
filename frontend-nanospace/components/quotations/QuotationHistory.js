@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/router';
 import { useSelector } from 'react-redux';
-import { Alert, Card, Input, Spinner } from 'reactstrap';
-import { FiFilter } from 'react-icons/fi';
+import { Alert, Badge, Button, Card, Input, Modal, ModalBody, ModalFooter, ModalHeader, Spinner } from 'reactstrap';
+import { FiCheckCircle, FiDownload, FiEye, FiFilter, FiMail, FiPlus, FiPrinter } from 'react-icons/fi';
 import DataTable, { StatusBadge } from '../shared/DataTable';
 import { api, getApiCollection, getApiErrorMessage, isApiEnabled } from '../../services/api';
 import { BRANCHES } from '../../data/mockData';
@@ -9,6 +10,7 @@ import { BRANCHES } from '../../data/mockData';
 const money = (amount) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(Number(amount) || 0);
 
 export default function QuotationHistory({ user, refreshToken = 0 }) {
+  const router = useRouter();
   const isSuperAdmin = String(user?.role || '').toLowerCase() === 'super_admin';
   const isAllBranches = (b) => !b || String(b).trim().toLowerCase() === 'all branches';
   const [branch, setBranch] = useState('All branches');
@@ -16,6 +18,8 @@ export default function QuotationHistory({ user, refreshToken = 0 }) {
   const [apiQuotations, setApiQuotations] = useState([]);
   const [loading, setLoading] = useState(isApiEnabled);
   const [notice, setNotice] = useState('');
+  const [activeQuotation, setActiveQuotation] = useState(null);
+  const [actionBusy, setActionBusy] = useState('');
   const quotations = isApiEnabled
     ? apiQuotations
     : localQuotations.map((quotation) => ({
@@ -51,20 +55,116 @@ export default function QuotationHistory({ user, refreshToken = 0 }) {
     }
     return !user.branch || isAllBranches(user.branch) || String(quotation.branch || '').trim().toLowerCase() === String(user.branch).trim().toLowerCase();
   });
+  const quoteItems = useMemo(() => {
+    if (!activeQuotation) return [];
+    if (Array.isArray(activeQuotation.items)) return activeQuotation.items;
+    if (typeof activeQuotation.items === 'string') {
+      try {
+        const parsedItems = JSON.parse(activeQuotation.items);
+        return Array.isArray(parsedItems) ? parsedItems : [];
+      } catch (error) {
+        console.error('Could not read quotation items:', error);
+        return [];
+      }
+    }
+    return [];
+  }, [activeQuotation]);
+  const activeQuoteNumber = activeQuotation?.quotation_number || activeQuotation?.quotationId || activeQuotation?.id;
+  const showPdf = async (mode) => {
+    if (!activeQuotation?.id || !isApiEnabled) {
+      setNotice('Quotation PDF is available after this quotation has been saved to the server.');
+      return;
+    }
+    const pdfWindow = mode === 'view' || mode === 'print' ? window.open('', '_blank') : null;
+    if ((mode === 'view' || mode === 'print') && !pdfWindow) {
+      setNotice('Allow pop-ups to open or print the quotation PDF.');
+      return;
+    }
+    setActionBusy(mode);
+    try {
+      const blob = await api.quotations.pdf(activeQuotation.id);
+      const url = URL.createObjectURL(blob);
+      if ((mode === 'view' || mode === 'print') && pdfWindow) {
+        pdfWindow.opener = null;
+        pdfWindow.location.href = url;
+        if (mode === 'print') window.setTimeout(() => pdfWindow.print(), 1000);
+        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } else {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `${activeQuoteNumber}.pdf`;
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    } catch (error) {
+      pdfWindow?.close();
+      console.error(`Could not ${mode} quotation PDF:`, error);
+      setNotice(getApiErrorMessage(error, 'Quotation PDF could not be opened.'));
+    } finally {
+      setActionBusy('');
+    }
+  };
+  const sendQuotationEmail = async () => {
+    if (!activeQuotation?.id) return;
+    setActionBusy('email');
+    try {
+      await api.quotations.sendEmail(activeQuotation.quotation_number || activeQuotation.id);
+      setActiveQuotation((current) => ({ ...current, status: 'SENT' }));
+      setApiQuotations((current) => current.map((quote) => (
+        quote.id === activeQuotation.id ? { ...quote, status: 'SENT' } : quote
+      )));
+      setNotice(`Quotation ${activeQuoteNumber} sent to the customer.`);
+    } catch (error) {
+      console.error('Could not send quotation email:', error);
+      setNotice(getApiErrorMessage(error, 'Quotation email could not be sent.'));
+    } finally {
+      setActionBusy('');
+    }
+  };
+  const markAccepted = async () => {
+    if (!activeQuotation?.id) return;
+    setActionBusy('accepted');
+    try {
+      const response = await api.quotations.updateStatus(activeQuotation.id, 'ACCEPTED');
+      const updatedQuote = response?.data || response;
+      setActiveQuotation((current) => ({ ...current, ...updatedQuote, status: 'ACCEPTED' }));
+      setApiQuotations((current) => current.map((quote) => (
+        quote.id === activeQuotation.id ? { ...quote, ...updatedQuote, status: 'ACCEPTED' } : quote
+      )));
+      setNotice(`Quotation ${activeQuoteNumber} marked as accepted.`);
+    } catch (error) {
+      console.error('Could not mark quotation accepted:', error);
+      setNotice(getApiErrorMessage(error, 'Quotation status could not be updated.'));
+    } finally {
+      setActionBusy('');
+    }
+  };
   const columns = [
-    { key: 'quotationId', label: 'Quotation ID', render: (id) => <span className="text-nowrap" style={{ fontSize: '0.9rem' }}>{id}</span> },
+    { key: 'quotationId', label: 'Quotation ID', render: (id, row) => <button type="button" className="quote-details-link" onClick={() => setActiveQuotation(row)}>{id}</button> },
     { key: 'customer', label: 'Customer' },
     { key: 'branch', label: 'Branch' },
     { key: 'date', label: 'Created', render: (date) => new Date(date).toLocaleDateString('en-IN') },
     { key: 'amount', label: 'Amount', render: (amount) => money(amount) },
     { key: 'status', label: 'Status', render: (status) => <StatusBadge status={status} /> },
+    { key: 'details', label: 'Details', render: (_, row) => <Button color="primary" outline size="sm" onClick={() => setActiveQuotation(row)}><FiEye className="me-1" />View details</Button> },
   ];
 
   return (
-    <Card className="panel-card border-0 mt-4">
+    <div className="quotation-history-page">
+      <div className="page-heading-row">
+        <div>
+          <div className="eyebrow">NANOSPACE / SALES</div>
+          <h2>Quotations</h2>
+          <p>Review and manage customer quotations.</p>
+        </div>
+        <Button color="primary" className="quotation-new-button btn-primary-custom" onClick={() => router.push('/quotations/new')}>
+          <FiPlus className="me-2" />New Quote
+        </Button>
+      </div>
+      <Card className="panel-card border-0 mt-4">
       <div className="panel-toolbar">
         <div>
-          <h3>Saved quotations</h3>
+          <h3>Quotes</h3>
           <p>{records.length} quotations</p>
         </div>
         {isSuperAdmin && (
@@ -91,6 +191,60 @@ export default function QuotationHistory({ user, refreshToken = 0 }) {
       ) : (
         <DataTable columns={columns} rows={records} rowKey="id" pageSize={10} emptyMessage="Save a quotation draft to see it listed here." itemLabel="quotations" />
       )}
-    </Card>
+      <Modal isOpen={Boolean(activeQuotation)} toggle={() => setActiveQuotation(null)} centered size="lg" className="quotation-details-modal">
+        {activeQuotation && (
+          <>
+            <ModalHeader toggle={() => setActiveQuotation(null)}>Quote Details</ModalHeader>
+            <ModalBody>
+              {notice && (
+                <Alert color={/could not|allow pop-ups/i.test(notice) ? 'danger' : 'success'} toggle={() => setNotice('')}>
+                  {notice}
+                </Alert>
+              )}
+              <div className="quotation-detail-grid">
+                <div><span>Quote Number</span><strong>{activeQuoteNumber || '—'}</strong></div>
+                <div><span>Status</span><Badge color="light" className="quote-detail-status">{String(activeQuotation.status || 'Draft').toUpperCase()}</Badge></div>
+                <div><span>Customer</span><strong>{activeQuotation.customer_name || activeQuotation.customer || '—'}</strong></div>
+                <div><span>Quote Amount</span><strong>{money(activeQuotation.total_amount ?? activeQuotation.amount)}</strong></div>
+                <div><span>Quote Date</span><strong>{activeQuotation.created_at || activeQuotation.date ? new Date(activeQuotation.created_at || activeQuotation.date).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', year: 'numeric' }) : '—'}</strong></div>
+                <div><span>Expiry date</span><strong>{activeQuotation.valid_until ? new Date(`${String(activeQuotation.valid_until).slice(0, 10)}T00:00:00`).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', year: 'numeric' }) : '—'}</strong></div>
+                <div><span>Reference #</span><strong>{activeQuotation.reference_number || activeQuotation.referenceNumber || 'N/A'}</strong></div>
+              </div>
+              <div className="quotation-detail-items">
+                <h6>Item conversion details</h6>
+                <div className="table-responsive">
+                  <table className="table align-middle mb-0">
+                    <thead><tr><th>Item</th><th className="text-end">Quoted</th><th className="text-end">To DC</th><th className="text-end">To Invoice</th><th className="text-end">Remaining</th></tr></thead>
+                    <tbody>
+                      {quoteItems.length ? quoteItems.map((item, index) => (
+                        <tr key={item.inventoryItemId || item.id || `${item.name}-${index}`}>
+                          <td>{item.name || item.description || 'Item'}</td>
+                          <td className="text-end">{item.quantity || item.qty || 1}</td>
+                          <td className="text-end conversion-dc">0</td>
+                          <td className="text-end conversion-invoice">0</td>
+                          <td className="text-end conversion-remaining">{item.quantity || item.qty || 1}</td>
+                        </tr>
+                      )) : <tr><td colSpan="5" className="text-center">No line items were included.</td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </ModalBody>
+            <ModalFooter className="quotation-detail-actions">
+              <div className="quotation-detail-action-grid">
+                <Button className="action-view" onClick={() => showPdf('view')} disabled={Boolean(actionBusy)}><FiEye />View PDF</Button>
+                <Button className="action-print" onClick={() => showPdf('print')} disabled={Boolean(actionBusy)}><FiPrinter />Print PDF</Button>
+                <Button className="action-download" onClick={() => showPdf('download')} disabled={Boolean(actionBusy)}><FiDownload />Download PDF</Button>
+                <Button className="action-email" onClick={sendQuotationEmail} disabled={Boolean(actionBusy) || !isApiEnabled}><FiMail />Send Email</Button>
+              {isApiEnabled && activeQuotation.status !== 'ACCEPTED' && (
+                <Button className="action-accepted" onClick={markAccepted} disabled={Boolean(actionBusy)}><FiCheckCircle />Mark as Accepted</Button>
+              )}
+              </div>
+            </ModalFooter>
+          </>
+        )}
+      </Modal>
+      </Card>
+    </div>
   );
 }

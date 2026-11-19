@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Col, Form, FormFeedback, FormGroup, Input, Label, Modal, ModalBody, ModalFooter, ModalHeader, Row, Spinner } from 'reactstrap';
+import { FiPlus } from 'react-icons/fi';
 import { api, getApiCollection, getApiErrorMessage } from '../../services/api';
 import { showError, showSuccess } from '../../utils/toast';
+import CustomerQuickCreateModal from '../customers/CustomerQuickCreateModal';
 
 const emptyForm = {
   branchId: '',
@@ -36,7 +38,9 @@ export default function ExistingBookingModal({ isOpen, onClose, onSaved, user, s
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
+  const [customerQuickCreateOpen, setCustomerQuickCreateOpen] = useState(false);
   const isSuperAdmin = user?.role === 'super_admin';
+  const canCreateCustomers = ['super_admin', 'branch_admin', 'reception_admin'].includes(String(user?.role || '').toLowerCase());
 
   useEffect(() => {
     let active = true;
@@ -193,6 +197,7 @@ export default function ExistingBookingModal({ isOpen, onClose, onSaved, user, s
   };
 
   return (
+    <>
     <Modal isOpen={isOpen} toggle={() => !saving && onClose()} centered size="lg">
       <Form onSubmit={submit} noValidate>
         <ModalHeader toggle={() => !saving && onClose()}>Record existing booking</ModalHeader>
@@ -242,6 +247,11 @@ export default function ExistingBookingModal({ isOpen, onClose, onSaved, user, s
                       return <option key={asId(customer)} value={asId(customer)}>{customerName}{details ? ` — ${details}` : ''}</option>;
                     })}
                   </Input>
+                  {canCreateCustomers && (
+                    <Button type="button" color="link" size="sm" className="p-0 mt-1" onClick={() => setCustomerQuickCreateOpen(true)}>
+                      <FiPlus className="me-1" />Add customer
+                    </Button>
+                  )}
                   {errors.customerId && <FormFeedback>{errors.customerId}</FormFeedback>}
                   {!loading && form.branchId && !branchCustomers.length && <small className="text-danger">No existing customers found for this branch.</small>}
                 </FormGroup>
@@ -344,5 +354,23 @@ export default function ExistingBookingModal({ isOpen, onClose, onSaved, user, s
         </ModalFooter>
       </Form>
     </Modal>
+    <CustomerQuickCreateModal
+      key={`${customerQuickCreateOpen}-${form.branchId}`}
+      isOpen={customerQuickCreateOpen}
+      onClose={() => setCustomerQuickCreateOpen(false)}
+      user={user}
+      branch={branch?.name || user?.branch}
+      branchId={form.branchId}
+      onCreated={(customer) => {
+        const createdCustomer = {
+          ...customer,
+          branchId: customer.branchId || customer.branch_id || form.branchId,
+          branch_id: customer.branch_id || customer.branchId || form.branchId,
+        };
+        setCustomers((current) => [createdCustomer, ...current.filter((item) => asId(item) !== asId(createdCustomer))]);
+        updateForm('customerId', asId(createdCustomer));
+      }}
+    />
+    </>
   );
 }

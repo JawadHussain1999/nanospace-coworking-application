@@ -332,6 +332,7 @@ export const api = {
   },
   quotations: {
     list: (params) => get(endpoints.quotations.list, params),
+    pdf: (id) => get(endpoints.quotations.pdf(id), undefined, { responseType: 'blob' }),
     create: async (body) => {
       const branchId = await resolveBranchId(body.branchId || body.branch);
       let customerId = body.customerId;
@@ -370,6 +371,10 @@ export const api = {
         taxMode: body.taxMode || 'CGST_SGST',
         validUntil: body.validUntil || undefined,
         notes: body.notes || undefined,
+        referenceNumber: body.referenceNumber || undefined,
+        subject: body.subject || undefined,
+        paymentTerms: body.paymentTerms || undefined,
+        termsAndConditions: body.termsAndConditions || undefined,
       };
       return post(endpoints.quotations.create, payload);
     },
@@ -439,6 +444,7 @@ export const api = {
   },
   invoices: {
     list: (params) => get(endpoints.invoices.list, params),
+    nextNumber: (params) => get(endpoints.invoices.nextNumber, params),
     detail: (id) => get(endpoints.invoices.detail(id)),
     create: (body) => post(endpoints.invoices.create, body),
     update: (id, body) => patch(endpoints.invoices.update(id), body),

@@ -7,7 +7,7 @@ const listRequests = {
   '/branches': (params) => api.branches.list(params),
   '/complaints': (params) => api.complaints.list(params),
   '/customers': (params) => api.customers.list(params),
-  '/employees': (params) => api.users.list(params),
+  '/employees': (params) => api.users.list({ ...(params || {}), role: 'EMPLOYEE' }),
   '/expenses': (params) => api.expenses.list(params),
   '/finance': (params) => api.invoices.list(params),
   '/leave': (params) => api.leaves.list(params),
@@ -79,7 +79,10 @@ export async function getApiRecords(path, params, fallbackRows = []) {
     const response = await request(params);
     if (path === '/reports') return normalizeReportResponses(response);
     if (path === '/analytics') return normalizeAnalytics(response);
-    return getApiCollection(response).map((record, index) => normalizeRecord(path, record, index));
+    const records = getApiCollection(response).map((record, index) => normalizeRecord(path, record, index));
+    return path === '/employees'
+      ? records.filter((record) => record.role === 'employee')
+      : records;
   } catch (error) {
     console.error(`[NanoSpace API] Error loading records for ${path}:`, error.message);
     throw error;

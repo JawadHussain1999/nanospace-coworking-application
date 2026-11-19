@@ -21,7 +21,7 @@ const isSpaceInBookingCategory = (space, category) => {
   if (!category) return true;
   const type = String(space.type || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   const matches = {
-    hot: /HOTDESK|FLEX|OPEN.?DESK/.test(type),
+    hot: /HOTDESK|HOTSEAT|FLEX|OPEN.?DESK/.test(type),
     dedicated: /DEDICATED/.test(type),
     office: /PRIVATE.?CABIN|CABIN|OFFICE/.test(type),
     meeting: /CONFERENCE|MEETING|BOARDROOM/.test(type),
