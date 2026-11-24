@@ -7,7 +7,9 @@ const { saveBranchRazorpayCredentials } = require('../utils/razorpay');
 router.get('/', ah(async (req, res) => {
   const result = req.user.role === 'SUPER_ADMIN'
     ? await pool.query('SELECT * FROM branches ORDER BY name')
-    : await pool.query('SELECT * FROM branches WHERE id = $1', [req.user.branch_id]);
+    : req.user.role === 'CUSTOMER'
+      ? await pool.query('SELECT * FROM branches WHERE is_active = TRUE ORDER BY name')
+      : await pool.query('SELECT * FROM branches WHERE id = $1', [req.user.branch_id]);
   res.json({ data: result.rows });
 }));
 router.post('/', allowRoles('SUPER_ADMIN'), ah(async (req, res) => {

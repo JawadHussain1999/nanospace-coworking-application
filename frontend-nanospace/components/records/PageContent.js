@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/router';
 import { useDispatch, useSelector } from 'react-redux';
 import { Alert, Badge, Button, Card, Col, Form, FormFeedback, FormGroup, Input, Label, Modal, ModalBody, ModalFooter, ModalHeader, Row, Spinner } from 'reactstrap';
 import { FiPlus, FiDownload, FiFilter, FiSearch, FiFileText, FiCheckCircle, FiClock, FiUsers, FiEdit2, FiTrash2, FiMessageCircle, FiCalendar, FiEye, FiCreditCard, FiPrinter, FiMail } from 'react-icons/fi';
 import DataTable, { StatusBadge } from '../shared/DataTable';
 import DeleteConfirmModal from '../shared/DeleteConfirmModal';
+import DocumentPreviewModal from '../shared/DocumentPreviewModal';
 import { showSuccess, showError } from '../../utils/toast';
 import StatMetricCard from '../shared/StatMetricCard';
 import { customers, BRANCHES } from '../../data/mockData';
@@ -15,6 +16,7 @@ import { api, getApiCollection, getApiErrorMessage, isApiEnabled } from '../../s
 import { createApiRecord, getApiRecords, removeApiRecord, updateApiRecord } from '../../services/apiRecords';
 import ExistingBookingModal from '../bookings/ExistingBookingModal';
 import CustomerQuickCreateModal from '../customers/CustomerQuickCreateModal';
+import useDataChangeVersion from '../../hooks/useDataChangeVersion';
 const formatBookingDate = (value) => {
   if (!value) return '—';
   const date = new Date(value);
@@ -37,10 +39,6 @@ const getInvoicePaymentStatus = (invoice) => {
   if (paid > 0) return 'Partially paid';
   if (invoice.due_date && new Date(`${String(invoice.due_date).slice(0, 10)}T23:59:59`) < new Date()) return 'Overdue';
   return 'Not paid';
-};
-const getBookingCustomerKey = (booking) => {
-  const name = booking.customer?.name || booking.customer || booking.customerName || booking.customer_name || '';
-  return String(booking.customer_id || `${name}|${booking.company_name || booking.companyName || ''}`);
 };
 const formatWorkspaceType = (value) => {
   const type = String(value || '').toUpperCase();
@@ -76,6 +74,7 @@ const dataByPath = {
   '/book-workspace': { title: 'Book a Workspace', desc: 'Choose a branch and workspace type to request a booking.', action: 'Request booking', cols: [{key:'name',label:'Workspace'},{key:'branch',label:'Branch'},{key:'type',label:'Type'},{key:'price',label:'Starting price'},{key:'status',label:'Availability',render:(v)=><StatusBadge status={v}/> }], rows: [] }
 };
 export default function PageContent({ path, user }) {
+ const dataChangeVersion = useDataChangeVersion();
  const router = useRouter();
  const dispatch = useDispatch();
  const workspace = useSelector((state) => state.workspace);
@@ -85,7 +84,6 @@ export default function PageContent({ path, user }) {
  const [query, setQuery] = useState('');
  const [customerTab, setCustomerTab] = useState('active');
  const [branch, setBranch] = useState(() => isSuperAdmin ? 'All branches' : (user?.branch || 'All branches'));
- const [bookingCustomerFilter, setBookingCustomerFilter] = useState('');
  const [existingBookingOpen, setExistingBookingOpen] = useState(false);
  const [initialRecords] = useState(() => isApiEnabled ? { rows: [], notice: null } : readRecords(path, config.rows));
  const [rows, setRows] = useState(initialRecords.rows);
@@ -128,19 +126,25 @@ export default function PageContent({ path, user }) {
  const [invoiceSearchText, setInvoiceSearchText] = useState('');
  const [invoiceItems, setInvoiceItems] = useState([{ key: 'invoice-item-1', description: '', quantity: '1', rate: '' }]);
  const [invoicePaymentMode, setInvoicePaymentMode] = useState('unpaid');
- const [invoicePaymentAmount, setInvoicePaymentAmount] = useState('');
  const [customerDocuments, setCustomerDocuments] = useState([]);
  const [customerDocumentsCustomer, setCustomerDocumentsCustomer] = useState(null);
  const [customerDocumentsOpen, setCustomerDocumentsOpen] = useState(false);
  const [customerDocumentsLoading, setCustomerDocumentsLoading] = useState(false);
  const [customerDocumentsError, setCustomerDocumentsError] = useState('');
  const [downloadingDocumentId, setDownloadingDocumentId] = useState(null);
+ const [previewDocument, setPreviewDocument] = useState(null);
+ const [previewDocumentUrl, setPreviewDocumentUrl] = useState('');
+ const [previewDocumentLoading, setPreviewDocumentLoading] = useState(false);
+ const [previewDocumentError, setPreviewDocumentError] = useState('');
+ const previewDocumentUrlRef = useRef('');
+ const previewDocumentRequestRef = useRef(0);
  const [downloadingInvoiceId, setDownloadingInvoiceId] = useState(null);
  const [settlingPaymentId, setSettlingPaymentId] = useState(null);
  const [calendarDate, setCalendarDate] = useState(new Date().toISOString().slice(0, 10));
  const [calendarRows, setCalendarRows] = useState([]);
  const [calendarOpen, setCalendarOpen] = useState(false);
  const [calendarLoading, setCalendarLoading] = useState(false);
+ const calendarRequestRef = useRef(0);
  const [editingId, setEditingId] = useState(null);
  const [recordToDelete, setRecordToDelete] = useState(null);
  const [form, setForm] = useState({});
@@ -153,6 +157,10 @@ export default function PageContent({ path, user }) {
  const [branchPaymentLoading, setBranchPaymentLoading] = useState(false);
  const [branchPaymentSaving, setBranchPaymentSaving] = useState(false);
  const [branchPaymentError, setBranchPaymentError] = useState('');
+
+ useEffect(() => () => {
+   if (previewDocumentUrlRef.current) URL.revokeObjectURL(previewDocumentUrlRef.current);
+ }, []);
  const [notice, setNotice] = useState(initialRecords.notice);
  const isManager = ['super_admin', 'branch_admin', 'reception_admin'].includes(user.role);
  const isComplaintManager = ['super_admin', 'branch_admin', 'reception_admin'].includes(user.role);
@@ -239,9 +247,11 @@ export default function PageContent({ path, user }) {
    Promise.resolve()
      .then(() => {
        if (!active) return undefined;
-       setLoading(true);
-       setRows([]);
-       setNotice(null);
+       if (dataChangeVersion === 0) {
+         setLoading(true);
+         setRows([]);
+         setNotice(null);
+       }
        return getApiRecords(path, params, []);
      })
      .then((records) => {
@@ -255,7 +265,7 @@ export default function PageContent({ path, user }) {
      })
      .finally(() => { if (active) setLoading(false); });
    return () => { active = false; };
- }, [branch, config.rows, config.title, isSuperAdmin, path, user?.branch, user?.role]);
+ }, [branch, config.rows, config.title, dataChangeVersion, isSuperAdmin, path, user?.branch, user?.role]);
 
  const workspaceRows = useMemo(() => {
    if (isApiEnabled) return [];
@@ -285,23 +295,6 @@ export default function PageContent({ path, user }) {
    return [];
  }, [path, user.branch, user.name, user.role, workspace.bookings, workspace.quotations]);
 
- const bookingCustomerOptions = useMemo(() => {
-   const options = new Map();
-   [...workspaceRows, ...rows].forEach((booking) => {
-     const name = booking.customer?.name || booking.customer || booking.customerName || booking.customer_name || '';
-     if (!name) return;
-     const value = getBookingCustomerKey(booking);
-     if (options.has(value)) return;
-     const company = booking.company_name || booking.companyName || '';
-     const contact = booking.customer_phone || booking.customer_email || '';
-     options.set(value, {
-       value,
-       label: [name, company, contact].filter(Boolean).join(' · '),
-     });
-   });
-   return [...options.values()].sort((first, second) => first.label.localeCompare(second.label));
- }, [rows, workspaceRows]);
-
  const visibleRows = useMemo(() => [...workspaceRows, ...rows].filter((row) => {
    const searchTerm = path === '/finance' ? invoiceSearchText : query;
    const matchesSearch = !searchTerm || Object.values(row).some((value) => String(value).toLowerCase().includes(searchTerm.toLowerCase()));
@@ -322,19 +315,13 @@ export default function PageContent({ path, user }) {
        ? String(row.status || '').trim().toLowerCase() === 'active'
        : String(row.status || '').trim().toLowerCase() !== 'active'
    );
-   const matchesBookingCustomer = path !== '/bookings' || !bookingCustomerFilter ||
-     getBookingCustomerKey(row) === bookingCustomerFilter;
-   return matchesSearch && matchesBranch && matchesEmployeeRole && matchesScope && matchesCustomerTab && matchesBookingCustomer;
- }), [bookingCustomerFilter, branch, customerTab, invoiceSearchText, isSuperAdmin, path, query, rows, user?.branch, user?.name, user?.role, workspaceRows]);
+   return matchesSearch && matchesBranch && matchesEmployeeRole && matchesScope && matchesCustomerTab;
+ }), [branch, customerTab, invoiceSearchText, isSuperAdmin, path, query, rows, user?.branch, user?.name, user?.role, workspaceRows]);
  const invoiceSubtotal = Number(invoiceItems.reduce((sum, item) =>
    sum + Math.max(0, Number(item.quantity) || 0) * Math.max(0, Number(item.rate) || 0), 0).toFixed(2));
  const invoiceTax = Number((invoiceSubtotal * 0.18).toFixed(2));
  const invoiceTotal = Number((invoiceSubtotal + invoiceTax).toFixed(2));
- const invoicePaid = invoicePaymentMode === 'paid'
-   ? invoiceTotal
-   : invoicePaymentMode === 'partial'
-     ? Math.max(0, Math.min(invoiceTotal, Number(invoicePaymentAmount) || 0))
-     : 0;
+ const invoicePaid = invoicePaymentMode === 'paid' ? invoiceTotal : 0;
  const invoiceCustomerName = (customer) => customer.full_name || customer.fullName || customer.name || customer.customer_name || customer.email || 'Customer';
  const invoiceCustomerId = (customer) => customer.id || customer._id || customer.customer_id;
  const invoiceTableRows = path === '/finance'
@@ -391,7 +378,6 @@ export default function PageContent({ path, user }) {
    if (path === '/finance') {
      setInvoiceItems([{ key: `invoice-item-${Date.now()}`, description: '', quantity: '1', rate: '' }]);
      setInvoicePaymentMode('unpaid');
-     setInvoicePaymentAmount('');
      setInvoiceCustomers(isApiEnabled ? [] : customers);
      if (isApiEnabled) {
        setInvoiceCustomerLoading(true);
@@ -458,7 +444,6 @@ export default function PageContent({ path, user }) {
      if (invoiceItems.some((item) => !String(item.description).trim())) errors.item = 'Enter a description for every invoice item.';
      if (invoiceItems.some((item) => !Number(item.quantity) || Number(item.quantity) <= 0)) errors.quantity = 'Enter a quantity greater than zero for every item.';
      if (invoiceItems.some((item) => !Number.isFinite(Number(item.rate)) || Number(item.rate) < 0 || item.rate === '')) errors.rate = 'Enter a valid unit price for every item.';
-     if (invoicePaymentMode === 'partial' && (!invoicePaid || invoicePaid >= invoiceTotal)) errors.payment = 'Enter a payment amount less than the invoice total.';
      record.customer = selectedCustomer ? invoiceCustomerName(selectedCustomer) : '';
      record.customerId = form.customerId;
      record.branch = form.branch;
@@ -653,34 +638,44 @@ export default function PageContent({ path, user }) {
     setNotice({ color: 'success', text: 'Record deleted.' });
   };
 
- const loadBookingCalendar = async () => {
+ const loadBookingCalendar = useCallback(async (selectedDate = calendarDate) => {
+   const requestId = calendarRequestRef.current + 1;
+   calendarRequestRef.current = requestId;
+   setCalendarOpen(true);
    setCalendarLoading(true);
    setNotice(null);
    try {
      const params = {
-       date: calendarDate,
+       date: selectedDate,
        ...(user.role === 'super_admin' && branch !== 'All branches' ? { branch } : {}),
        ...(user.role !== 'super_admin' && user.branch ? { branch: user.branch } : {}),
      };
      const records = getApiCollection(await api.bookings.calendar(params));
+     if (requestId !== calendarRequestRef.current) return;
      setCalendarRows(records.map((booking, index) => ({
        ...booking,
        id: booking.id || booking._id,
        customer: booking.customer?.name || booking.customer || booking.customerName,
        branch: booking.branch?.name || booking.branch || booking.branchName,
        workspace: booking.workspace?.name || booking.workspace || booking.itemName,
-       date: booking.date || booking.startDate || calendarDate,
+       date: booking.date || booking.startDate || selectedDate,
        amount: booking.amount ?? booking.total,
        _recordId: String(booking.id || booking._id || `calendar-${index}`),
      })));
-     setCalendarOpen(true);
    } catch (error) {
+     if (requestId !== calendarRequestRef.current) return;
      console.error('Could not load booking calendar:', error);
      setNotice({ color: 'danger', text: getApiErrorMessage(error, 'Booking calendar could not be loaded.') });
    } finally {
-     setCalendarLoading(false);
+     if (requestId === calendarRequestRef.current) setCalendarLoading(false);
    }
- };
+ }, [branch, calendarDate, user.branch, user.role]);
+
+ useEffect(() => {
+   if (!calendarOpen || dataChangeVersion === 0) return undefined;
+   const refreshTimeout = window.setTimeout(() => { loadBookingCalendar(); }, 0);
+   return () => window.clearTimeout(refreshTimeout);
+ }, [calendarOpen, dataChangeVersion, loadBookingCalendar]);
 
  const exportCsv = () => {
    const headers = config.cols.map((column) => column.label);
@@ -776,6 +771,23 @@ export default function PageContent({ path, user }) {
      return;
    }
    window.open(url, '_blank', 'noopener,noreferrer');
+ };
+
+ const sendInvoiceEmail = async () => {
+   if (!detailRecord) return;
+   const invoiceId = detailRecord._id || detailRecord._recordId || detailRecord.id;
+   setInvoiceDetailBusy('email');
+   setInvoiceDetailError('');
+   try {
+     const response = await api.invoices.sendEmail(invoiceId);
+     const payload = response?.data?.data || response?.data || response;
+     showSuccess(`Invoice emailed to ${payload?.email || detailRecord.customer_email}.`);
+   } catch (error) {
+     console.error('Could not email invoice:', error);
+     setInvoiceDetailError(getApiErrorMessage(error, 'Invoice email could not be sent.'));
+   } finally {
+     setInvoiceDetailBusy('');
+   }
  };
 
  const confirmPaymentReceived = async (payment) => {
@@ -878,6 +890,29 @@ export default function PageContent({ path, user }) {
    }
  };
 
+ useEffect(() => {
+   if (!isApiEnabled || !customerDocumentsOpen || !customerDocumentsCustomer || dataChangeVersion === 0) return undefined;
+   let active = true;
+   api.documents.customer(customerDocumentsCustomer._recordId || customerDocumentsCustomer.id)
+     .then((response) => {
+       if (!active) return;
+       setCustomerDocuments(getApiCollection(response).map((document) => ({
+         ...document,
+         id: document.id || document._id,
+         fileName: document.fileName || document.file_name || document.name || 'Document',
+         documentType: document.documentType || document.document_type || 'Other',
+         size: Number(document.size ?? document.file_size ?? 0),
+         uploadedAt: document.uploadedAt || document.created_at || document.createdAt,
+         status: document.status || 'Pending',
+       })));
+     })
+     .catch((error) => {
+       console.error('Could not refresh customer documents:', error);
+       if (active) setCustomerDocumentsError(getApiErrorMessage(error, 'Customer documents could not be refreshed.'));
+     });
+   return () => { active = false; };
+ }, [customerDocumentsCustomer, customerDocumentsOpen, dataChangeVersion]);
+
  const downloadCustomerDocument = async (document) => {
    setDownloadingDocumentId(document.id);
    setCustomerDocumentsError('');
@@ -894,6 +929,29 @@ export default function PageContent({ path, user }) {
      setCustomerDocumentsError(getApiErrorMessage(error, 'Document could not be downloaded.'));
    } finally {
      setDownloadingDocumentId(null);
+   }
+ };
+
+ const previewCustomerDocument = async (document) => {
+   const requestId = ++previewDocumentRequestRef.current;
+   if (previewDocumentUrlRef.current) URL.revokeObjectURL(previewDocumentUrlRef.current);
+   previewDocumentUrlRef.current = '';
+   setPreviewDocument(document);
+   setPreviewDocumentUrl('');
+   setPreviewDocumentError('');
+   setPreviewDocumentLoading(true);
+   try {
+     const blob = await api.documents.download(document.id);
+     if (requestId !== previewDocumentRequestRef.current) return;
+     const url = URL.createObjectURL(blob);
+     previewDocumentUrlRef.current = url;
+     setPreviewDocumentUrl(url);
+   } catch (error) {
+     if (requestId !== previewDocumentRequestRef.current) return;
+     console.error('Could not preview customer document:', error);
+     setPreviewDocumentError(getApiErrorMessage(error, 'Document could not be previewed.'));
+   } finally {
+     if (requestId === previewDocumentRequestRef.current) setPreviewDocumentLoading(false);
    }
  };
 
@@ -1058,8 +1116,28 @@ export default function PageContent({ path, user }) {
      <div className="heading-actions">
        {path === '/bookings' && isApiEnabled && <>
          {isManager && <Button color="light" className="btn-soft text-nowrap" onClick={() => setExistingBookingOpen(true)}><FiPlus className="me-2" />Record existing booking</Button>}
-         <Input type="date" value={calendarDate} onChange={(event) => setCalendarDate(event.target.value)} aria-label="Booking calendar date" className="heading-date-input" />
-         <Button color="light" className="btn-soft text-nowrap" onClick={loadBookingCalendar} disabled={calendarLoading}><FiCalendar className="me-2" />{calendarLoading ? 'Loading...' : 'Calendar'}</Button>
+         <div className="booking-calendar-date-control">
+           <FiCalendar aria-hidden="true" />
+           <Input
+             type="date"
+             value={calendarDate}
+             onChange={(event) => {
+               const selectedDate = event.target.value;
+               setCalendarDate(selectedDate);
+               if (selectedDate) {
+                 loadBookingCalendar(selectedDate);
+               } else {
+                 calendarRequestRef.current += 1;
+                 setCalendarLoading(false);
+                 setCalendarRows([]);
+                 setCalendarOpen(false);
+               }
+             }}
+             aria-label="Show bookings for date"
+             className="heading-date-input"
+           />
+           {calendarLoading && <Spinner size="sm" aria-label="Loading bookings for selected date" />}
+         </div>
        </>}
        <Button color="light" className="btn-soft text-nowrap" onClick={exportCsv}><FiDownload className="me-2" />Export CSV</Button>
        {canCreate && <Button color="primary" className="btn-primary-custom text-nowrap" onClick={path === '/bookings' || path === '/book-workspace' ? goToBooking : path === '/finance' ? () => router.push('/finance/new') : path === '/customers' ? () => router.push('/customers/new') : openAdd}><FiPlus className="me-2" />{config.action}</Button>}
@@ -1106,11 +1184,10 @@ export default function PageContent({ path, user }) {
          <div className="table-search"><FiSearch size={16} /><Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={path === '/customers' ? `Search ${customerTab} customers...` : path === '/finance' ? 'Search invoices...' : 'Search records...'} bsSize="sm" aria-label={path === '/finance' ? 'Search invoices' : 'Search records'} /></div>
          {path === '/finance' && <>
            <Button color="primary" size="sm" className="btn-primary-custom" onClick={() => setInvoiceSearchText(query)}><FiSearch className="me-1" />Search</Button>
-           <div className="filter-select"><FiFilter size={15} /><Input type="select" bsSize="sm" value={invoiceStatusFilter} onChange={(event) => setInvoiceStatusFilter(event.target.value)} aria-label="Filter invoices by payment status"><option>All status</option><option>Paid</option><option>Partially paid</option><option>Overdue</option><option>Not paid</option></Input></div>
+           <div className="filter-select"><FiFilter size={15} /><Input type="select" bsSize="sm" value={invoiceStatusFilter} onChange={(event) => setInvoiceStatusFilter(event.target.value)} aria-label="Filter invoices by payment status"><option>All status</option><option>Paid</option><option>Overdue</option><option>Not paid</option></Input></div>
            <Input className="invoice-sort-select" type="select" bsSize="sm" value={invoiceSort} onChange={(event) => setInvoiceSort(event.target.value)} aria-label="Sort invoices"><option value="newest">Created date: newest first</option><option value="oldest">Created date: oldest first</option><option value="amount-high">Amount: high to low</option></Input>
          </>}
-         {path === '/bookings' && <div className="filter-select"><FiUsers size={15} /><Input type="select" bsSize="sm" value={bookingCustomerFilter} onChange={(event) => setBookingCustomerFilter(event.target.value)} aria-label="Filter bookings by customer and company"><option value="">All customers and companies</option>{bookingCustomerOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</Input></div>}
-         {user.role === 'super_admin' && <div className="filter-select"><FiFilter size={15} /><Input type="select" bsSize="sm" value={branch} onChange={(event) => { setBranch(event.target.value); setBookingCustomerFilter(''); }}><option>All branches</option>{BRANCHES.map((item) => <option key={item}>{item}</option>)}</Input></div>}
+         {user.role === 'super_admin' && <div className="filter-select"><FiFilter size={15} /><Input type="select" bsSize="sm" value={branch} onChange={(event) => setBranch(event.target.value)}><option>All branches</option>{BRANCHES.map((item) => <option key={item}>{item}</option>)}</Input></div>}
        </div>
      </div>
      {loading ? (
@@ -1234,15 +1311,14 @@ export default function PageContent({ path, user }) {
                      </Input>
                      {isComplaintManager && <Button
                        type="button"
-                       color="link"
                        size="sm"
-                       className="p-0 mt-1"
+                       className="customer-quick-add-button"
                        onClick={() => {
                          setCustomerQuickCreateTarget('complaint');
                          setCustomerQuickCreateOpen(true);
                        }}
                      >
-                       <FiPlus className="me-1" />Add customer
+                       <FiPlus className="customer-quick-add-button-icon" />Add customer
                      </Button>}
                      </>
                    )}
@@ -1330,15 +1406,14 @@ export default function PageContent({ path, user }) {
                  </Input>
                  {isManager && <Button
                    type="button"
-                   color="link"
                    size="sm"
-                   className="p-0 mt-1"
+                   className="customer-quick-add-button"
                    onClick={() => {
                      setCustomerQuickCreateTarget('invoice');
                      setCustomerQuickCreateOpen(true);
                    }}
                  >
-                   <FiPlus className="me-1" />Add customer
+                   <FiPlus className="customer-quick-add-button-icon" />Add customer
                  </Button>}
                  {formErrors.customer && <FormFeedback>{formErrors.customer}</FormFeedback>}
                </FormGroup>
@@ -1380,14 +1455,13 @@ export default function PageContent({ path, user }) {
                <div className="invoice-payment-heading"><span className="invoice-payment-icon"><FiFileText /></span><div><strong>Payment at invoice creation</strong><small>Record an initial payment or leave the invoice unpaid.</small></div></div>
                <Label className="invoice-payment-label">Payment status</Label>
                <div className="invoice-payment-options">
-                 {[['unpaid', 'Unpaid', 'No payment received'], ['partial', 'Partial', 'Part payment'], ['paid', 'Fully paid', 'Complete payment']].map(([value, title, caption]) => (
+                 {[['unpaid', 'Unpaid', 'No payment received'], ['paid', 'Fully paid', 'Complete payment']].map(([value, title, caption]) => (
                    <label className={`invoice-payment-option ${invoicePaymentMode === value ? 'selected' : ''}`} key={value}>
-                     <Input type="radio" name="invoice-payment-status" value={value} checked={invoicePaymentMode === value} onChange={() => { setInvoicePaymentMode(value); if (formErrors.payment) setFormErrors((current) => ({ ...current, payment: null })); }} />
+                     <Input type="radio" name="invoice-payment-status" value={value} checked={invoicePaymentMode === value} onChange={() => setInvoicePaymentMode(value)} />
                      <span><strong>{title}</strong><small>{caption}</small></span>
                    </label>
                  ))}
                </div>
-               {invoicePaymentMode === 'partial' && <FormGroup className="invoice-partial-amount"><Label for="invoice-paid-amount">Payment received (₹)</Label><Input id="invoice-paid-amount" type="number" min="0.01" max={invoiceTotal} step="0.01" value={invoicePaymentAmount} invalid={Boolean(formErrors.payment)} onChange={(event) => setInvoicePaymentAmount(event.target.value)} />{formErrors.payment && <FormFeedback>{formErrors.payment}</FormFeedback>}</FormGroup>}
                <small className="invoice-payment-help">A receipt can be recorded after the invoice is created.</small>
              </section>
              <section className="invoice-create-totals">
@@ -1406,9 +1480,17 @@ export default function PageContent({ path, user }) {
          const locked = ((key === 'name' || key === 'customer' || key === 'email') && ['customer', 'employee'].includes(user.role)) ||
            (statusOnlyApi && key !== 'status');
          if (key === 'status') {
-           const statusOptions = path === '/customers'
-             ? ['Active', 'Inactive', 'Pending']
-             : ['Pending', 'Active', 'Confirmed', 'Completed', 'Accepted', 'Sent', 'Draft', 'Overdue', 'Cancelled', 'Rejected'];
+           const statusOptions = path === '/bookings'
+             ? [
+               { value: 'REQUESTED', label: 'Requested' },
+               { value: 'CONFIRMED', label: 'Confirmed' },
+               { value: 'CANCELLED', label: 'Cancelled' },
+               { value: 'COMPLETED', label: 'Completed' },
+             ]
+             : (path === '/customers'
+               ? ['Active', 'Inactive', 'Pending']
+               : ['Pending', 'Active', 'Confirmed', 'Completed', 'Accepted', 'Sent', 'Draft', 'Overdue', 'Cancelled', 'Rejected']
+             ).map((value) => ({ value, label: value }));
            return (
              <FormGroup key={key}>
                <Label for={`record-${key}`}>{column.label}</Label>
@@ -1419,7 +1501,7 @@ export default function PageContent({ path, user }) {
                  disabled={!isManager}
                  onChange={(event) => setForm({ ...form, [key]: event.target.value })}
                >
-                 {statusOptions.map((value) => <option key={value}>{value}</option>)}
+                 {statusOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                </Input>
              </FormGroup>
            );
@@ -1497,7 +1579,7 @@ export default function PageContent({ path, user }) {
            />
            {formErrors[key] && <FormFeedback>{formErrors[key]}</FormFeedback>}
          </FormGroup>;
-         if (key === 'branch') return <FormGroup key={key}><Label for={`record-${key}`}>{column.label}</Label><Input id={`record-${key}`} type="select" value={form[key] || user.branch || BRANCHES[0]} disabled={user.role !== 'super_admin'} onChange={(event) => setForm({ ...form, [key]: event.target.value })}>{(user.role === 'super_admin' ? ['All branches', ...BRANCHES] : [user.branch || BRANCHES[0]]).map((value) => <option key={value}>{value}</option>)}</Input></FormGroup>;
+         if (key === 'branch') return <FormGroup key={key}><Label for={`record-${key}`}>{column.label}</Label><Input id={`record-${key}`} type="select" value={form[key] || user.branch || BRANCHES[0]} disabled={user.role !== 'super_admin' || (path === '/bookings' && Boolean(editingId))} onChange={(event) => setForm({ ...form, [key]: event.target.value })}>{(user.role === 'super_admin' ? ['All branches', ...BRANCHES] : [user.branch || BRANCHES[0]]).map((value) => <option key={value}>{value}</option>)}</Input></FormGroup>;
          return <FormGroup key={key}>
            <Label for={`record-${key}`}>{column.label} {['name', 'customer', 'email'].includes(key) && <span className="text-danger">*</span>}</Label>
            <Input
@@ -1635,15 +1717,15 @@ export default function PageContent({ path, user }) {
            <Button className="invoice-action-pdf" onClick={() => openInvoicePdf('download')} disabled={Boolean(invoiceDetailBusy)}><FiDownload />Download PDF</Button>
            <Button className="invoice-action-print" onClick={() => openInvoicePdf('print')} disabled={Boolean(invoiceDetailBusy)}><FiPrinter />Print</Button>
            <Button className="invoice-action-email" onClick={sendInvoiceWhatsApp}><FiMessageCircle />Send WhatsApp</Button>
-           <Button className="invoice-action-email" onClick={() => {
-             if (detailRecord.customer_email) {
-               const subject = encodeURIComponent(`Invoice ${detailRecord.invoice_number || detailRecord.id} from NanoSpace`);
-               const body = encodeURIComponent(`Hello ${detailRecord.customer_name || detailRecord.customer || ''},\n\nPlease find the invoice details below:\nInvoice: ${detailRecord.invoice_number || detailRecord.id}\nAmount due: ${formatInvoiceMoney(Math.max(0, Number(detailRecord.total_amount || 0) - Number(detailRecord.paid_amount || 0)))}\nDue date: ${detailRecord.due_date || '—'}\n\nThank you.`);
-               window.location.href = `mailto:${encodeURIComponent(detailRecord.customer_email)}?subject=${subject}&body=${body}`;
-             } else {
-               setInvoiceDetailError('A customer email address is not available for this invoice.');
-             }
-           }}><FiMail />Send Email</Button>
+           <Button
+             className="invoice-action-email"
+             onClick={sendInvoiceEmail}
+             disabled={Boolean(invoiceDetailBusy) || !detailRecord.customer_email}
+             title={!detailRecord.customer_email ? 'A customer email address is not available' : undefined}
+           >
+             {invoiceDetailBusy === 'email' ? <Spinner size="sm" /> : <FiMail />}
+             {invoiceDetailBusy === 'email' ? 'Sending...' : 'Send Email'}
+           </Button>
            <Button className="invoice-action-view" onClick={() => openInvoicePdf('view')} disabled={Boolean(invoiceDetailBusy)}><FiEye />View Invoice</Button>
          </ModalFooter>
        </>
@@ -1728,6 +1810,16 @@ export default function PageContent({ path, user }) {
                      <Button
                        color="light"
                        size="sm"
+                       className="me-2"
+                       disabled={downloadingDocumentId === document.id}
+                       onClick={() => previewCustomerDocument(document)}
+                       aria-label={`Preview ${document.documentType}`}
+                     >
+                       <FiEye className="me-1" />Preview
+                     </Button>
+                     <Button
+                       color="light"
+                       size="sm"
                        disabled={downloadingDocumentId === document.id}
                        onClick={() => downloadCustomerDocument(document)}
                        aria-label={`Download ${document.documentType}`}
@@ -1747,6 +1839,23 @@ export default function PageContent({ path, user }) {
        )}
      </ModalBody>
    </Modal>
+   <DocumentPreviewModal
+     isOpen={Boolean(previewDocument)}
+     onClose={() => {
+       previewDocumentRequestRef.current += 1;
+       if (previewDocumentUrlRef.current) URL.revokeObjectURL(previewDocumentUrlRef.current);
+       previewDocumentUrlRef.current = '';
+       setPreviewDocumentUrl('');
+       setPreviewDocumentLoading(false);
+       setPreviewDocument(null);
+     }}
+     title={previewDocument?.documentType || previewDocument?.fileName}
+     fileName={previewDocument?.fileName}
+     mimeType={previewDocument?.mime_type || previewDocument?.mimeType}
+     previewUrl={previewDocumentUrl}
+     loading={previewDocumentLoading}
+     error={previewDocumentError}
+   />
    <CustomerQuickCreateModal
      key={`${customerQuickCreateOpen}-${form.branch || ''}`}
      isOpen={customerQuickCreateOpen}

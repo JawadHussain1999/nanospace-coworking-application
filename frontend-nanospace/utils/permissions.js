@@ -15,7 +15,8 @@ const menus = {
     { label: 'People', icon: 'people', items: [{ label: 'Employees', path: '/employees' }, { label: 'Attendance', path: '/attendance' }, { label: 'Leave Management', path: '/leave' }, { label: 'Payroll', path: '/payroll' }] },
     { label: 'Finance', icon: 'finance', items: [{ label: 'Revenue & Invoices', path: '/finance' }, { label: 'Payment Reminders', path: '/reminders' }, { label: 'Expenses', path: '/expenses' }] },
     { label: 'Reports', icon: 'reports', items: [{ label: 'Reports', path: '/reports' }] },
-    { label: 'Settings', icon: 'settings', items: [{ label: 'Users & Roles', path: '/settings' }, { label: 'Bulk Import', path: '/bulk-import' }, { label: 'Audit Logs', path: '/audit-logs' }, { label: 'Database Backups', path: '/backups' }] }
+    { label: 'Settings', icon: 'settings', items: [{ label: 'Users & Roles', path: '/settings' }, { label: 'Bulk Import', path: '/bulk-import' }, { label: 'Audit Logs', path: '/audit-logs' }, { label: 'Database Backups', path: '/backups' }] },
+    { label: 'Other Services', icon: 'services', items: [{ label: 'Service Directory', path: '/other-services' }] }
   ],
   branch_admin: [
     { label: 'Overview', icon: 'dashboard', items: [{ label: 'Dashboard', path: '/dashboard' }] },
@@ -25,17 +26,21 @@ const menus = {
     { label: 'People', icon: 'people', items: [{ label: 'Employees', path: '/employees' }, { label: 'Attendance', path: '/attendance' }, { label: 'Leave Management', path: '/leave' }] },
     { label: 'Finance', icon: 'finance', items: [{ label: 'Revenue & Invoices', path: '/finance' }, { label: 'Payment Reminders', path: '/reminders' }, { label: 'Expenses', path: '/expenses' }] },
     { label: 'Reports', icon: 'reports', items: [{ label: 'Reports', path: '/reports' }] },
-    { label: 'Settings', icon: 'settings', items: [{ label: 'Bulk Import', path: '/bulk-import' }] }
+    { label: 'Settings', icon: 'settings', items: [{ label: 'Bulk Import', path: '/bulk-import' }] },
+    { label: 'Other Services', icon: 'services', items: [{ label: 'Service Directory', path: '/other-services' }] }
   ],
   reception_admin: [
     { label: 'My Workspace', icon: 'dashboard', items: [{ label: 'Dashboard', path: '/dashboard' }, { label: 'Attendance', path: '/attendance' }, { label: 'Leave Management', path: '/leave' }, { label: 'My Payroll', path: '/payroll' }, { label: 'My Documents', path: '/documents' }] },
-    { label: 'Front Desk', icon: 'sales', items: [{ label: 'In-person booking', path: '/in-person-booking' }] }
+    { label: 'Front Desk', icon: 'sales', items: [{ label: 'In-person booking', path: '/in-person-booking' }] },
+    { label: 'Other Services', icon: 'services', items: [{ label: 'Service Directory', path: '/other-services' }] }
   ],
   employee: [
-    { label: 'My Workspace', icon: 'dashboard', items: [{ label: 'Dashboard', path: '/dashboard' }, { label: 'Attendance', path: '/attendance' }, { label: 'Leave Management', path: '/leave' }, { label: 'My Payroll', path: '/payroll' }, { label: 'My Documents', path: '/documents' }] }
+    { label: 'My Workspace', icon: 'dashboard', items: [{ label: 'Dashboard', path: '/dashboard' }, { label: 'Attendance', path: '/attendance' }, { label: 'Leave Management', path: '/leave' }, { label: 'My Payroll', path: '/payroll' }, { label: 'My Documents', path: '/documents' }] },
+    { label: 'Other Services', icon: 'services', items: [{ label: 'Service Directory', path: '/other-services' }] }
   ],
   customer: [
-    { label: 'My NanoSpace', icon: 'dashboard', items: [{ label: 'Dashboard', path: '/dashboard' }, { label: 'Book a Workspace', path: '/book-workspace' }, { label: 'My Bookings', path: '/bookings' }, { label: 'My Quotations', path: '/quotations' }, { label: 'My Agreements', path: '/agreements' }, { label: 'My Documents', path: '/documents' }, { label: 'Payments', path: '/reminders' }, { label: 'Raise a Complaint', path: '/complaints' }] }
+    { label: 'My NanoSpace', icon: 'dashboard', items: [{ label: 'Dashboard', path: '/dashboard' }, { label: 'Book a Workspace', path: '/book-workspace' }, { label: 'My Bookings', path: '/bookings' }, { label: 'My Quotations', path: '/quotations' }, { label: 'My Agreements', path: '/agreements' }, { label: 'My Documents', path: '/documents' }, { label: 'Payments', path: '/reminders' }, { label: 'Raise a Complaint', path: '/complaints' }] },
+    { label: 'Other Services', icon: 'services', items: [{ label: 'Service Directory', path: '/other-services' }] }
   ]
 };
 export function getMenuForRole(role) { return menus[role] || menus.customer; }

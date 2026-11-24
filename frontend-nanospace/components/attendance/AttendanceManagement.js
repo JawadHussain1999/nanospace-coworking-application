@@ -8,6 +8,7 @@ import { showSuccess, showError } from '../../utils/toast';
 import StatMetricCard from '../shared/StatMetricCard';
 import { clockIn, clockOut } from '../../store/slices/attendanceSlice';
 import { api, getApiCollection, getApiErrorMessage, getApiPayload, isApiEnabled } from '../../services/api';
+import useDataChangeVersion from '../../hooks/useDataChangeVersion';
 
 const toIsoDateString = (val) => {
   if (!val) return '';
@@ -36,6 +37,7 @@ const formatDuration = (entry) => {
 };
 
 export default function AttendanceManagement({ user }) {
+  const dataChangeVersion = useDataChangeVersion();
   const [apiEntries, setApiEntries] = useState([]);
   const [loading, setLoading] = useState(isApiEnabled);
   const [busy, setBusy] = useState(false);
@@ -72,7 +74,7 @@ export default function AttendanceManagement({ user }) {
       .then((result) => { if (active) setApiSummary(getApiPayload(result)); })
       .catch(() => {});
     return () => { active = false; };
-  }, []);
+  }, [dataChangeVersion]);
 
   const today = getToday();
   const todayEntry = entries.find((entry) => 

@@ -30,6 +30,45 @@ CREATE TABLE IF NOT EXISTS users (
 );
 CREATE INDEX IF NOT EXISTS idx_users_branch_role ON users(branch_id, role);
 
+CREATE TABLE IF NOT EXISTS other_services (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name VARCHAR(180) NOT NULL,
+  category VARCHAR(100) NOT NULL,
+  description TEXT,
+  phone VARCHAR(40),
+  email VARCHAR(255),
+  website VARCHAR(500),
+  service_area VARCHAR(180),
+  branch_id UUID REFERENCES branches(id) ON DELETE CASCADE,
+  created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_other_services_branch_active
+  ON other_services(branch_id, is_active, category, name);
+
+CREATE TABLE IF NOT EXISTS other_service_contact_unlocks (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  service_id UUID NOT NULL REFERENCES other_services(id) ON DELETE CASCADE,
+  amount NUMERIC(10, 2) NOT NULL CHECK (amount = 1.00),
+  status VARCHAR(20) NOT NULL DEFAULT 'PENDING'
+    CHECK (status IN ('PENDING', 'PAID', 'CANCELLED')),
+  gateway_order_id VARCHAR(100) NOT NULL UNIQUE,
+  gateway_payment_id VARCHAR(100),
+  gateway_key_id VARCHAR(120) NOT NULL,
+  gateway_key_secret_encrypted TEXT,
+  paid_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_other_service_unlock_gateway_payment
+  ON other_service_contact_unlocks(gateway_payment_id)
+  WHERE gateway_payment_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_other_service_unlock_user_service_paid
+  ON other_service_contact_unlocks(user_id, service_id, status);
+
 CREATE TABLE IF NOT EXISTS customers (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID UNIQUE REFERENCES users(id) ON DELETE SET NULL,
@@ -65,6 +104,8 @@ CREATE TABLE IF NOT EXISTS inventory_items (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE inventory_items
+  ADD COLUMN IF NOT EXISTS shared_catalog BOOLEAN NOT NULL DEFAULT TRUE;
 
 INSERT INTO inventory_items(name, description, rate, unit, tax_percent, product_type, is_active, sellable)
 SELECT catalog.name, catalog.description, catalog.rate, catalog.unit, catalog.tax_percent, catalog.product_type, TRUE, TRUE
@@ -213,6 +254,7 @@ CREATE TABLE IF NOT EXISTS quotations (
   subject VARCHAR(240),
   payment_terms VARCHAR(60),
   terms_and_conditions TEXT,
+  email_sent_count INTEGER NOT NULL DEFAULT 0 CHECK (email_sent_count >= 0),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -222,6 +264,7 @@ ALTER TABLE quotations ADD COLUMN IF NOT EXISTS reference_number VARCHAR(120);
 ALTER TABLE quotations ADD COLUMN IF NOT EXISTS subject VARCHAR(240);
 ALTER TABLE quotations ADD COLUMN IF NOT EXISTS payment_terms VARCHAR(60);
 ALTER TABLE quotations ADD COLUMN IF NOT EXISTS terms_and_conditions TEXT;
+ALTER TABLE quotations ADD COLUMN IF NOT EXISTS email_sent_count INTEGER NOT NULL DEFAULT 0 CHECK (email_sent_count >= 0);
 CREATE INDEX IF NOT EXISTS idx_quotations_branch_status ON quotations(branch_id, status);
 
 CREATE TABLE IF NOT EXISTS complaints (
@@ -321,16 +364,56 @@ CREATE TABLE IF NOT EXISTS agreements (
   workspace_id UUID REFERENCES workspaces(id) ON DELETE SET NULL,
   start_date DATE NOT NULL,
   end_date DATE,
+  service_description VARCHAR(500),
+  items JSONB NOT NULL DEFAULT '[]'::jsonb,
   contract_value NUMERIC(12,2) NOT NULL DEFAULT 0,
   deposit_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
   status VARCHAR(30) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('DRAFT','SENT','ACCEPTED','ACTIVE','EXPIRED','TERMINATED')),
   terms TEXT,
+  customer_signed_name VARCHAR(160),
+  customer_signed_at TIMESTAMPTZ,
+  customer_sign_location VARCHAR(240),
+  customer_sign_latitude NUMERIC(10,7),
+  customer_sign_longitude NUMERIC(10,7),
+  customer_consented_at TIMESTAMPTZ,
   created_by UUID REFERENCES users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE agreements ADD COLUMN IF NOT EXISTS service_description VARCHAR(500);
+ALTER TABLE agreements ADD COLUMN IF NOT EXISTS items JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE agreements ADD COLUMN IF NOT EXISTS customer_signed_name VARCHAR(160);
+ALTER TABLE agreements ADD COLUMN IF NOT EXISTS customer_signed_at TIMESTAMPTZ;
+ALTER TABLE agreements ADD COLUMN IF NOT EXISTS customer_sign_location VARCHAR(240);
+ALTER TABLE agreements ADD COLUMN IF NOT EXISTS customer_sign_latitude NUMERIC(10,7);
+ALTER TABLE agreements ADD COLUMN IF NOT EXISTS customer_sign_longitude NUMERIC(10,7);
+ALTER TABLE agreements ADD COLUMN IF NOT EXISTS customer_consented_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_agreements_customer ON agreements(customer_id);
 CREATE INDEX IF NOT EXISTS idx_agreements_branch ON agreements(branch_id);
+
+CREATE TABLE IF NOT EXISTS agreement_signing_tokens (
+  token_hash CHAR(64) PRIMARY KEY,
+  agreement_id UUID NOT NULL REFERENCES agreements(id) ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ NOT NULL,
+  used_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_agreement_signing_tokens_agreement
+  ON agreement_signing_tokens(agreement_id, expires_at);
+
+CREATE TABLE IF NOT EXISTS agreement_attachments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  agreement_id UUID NOT NULL REFERENCES agreements(id) ON DELETE CASCADE,
+  file_name VARCHAR(255) NOT NULL,
+  mime_type VARCHAR(100) NOT NULL,
+  file_size INTEGER NOT NULL CHECK (file_size > 0),
+  file_data BYTEA NOT NULL,
+  document_type VARCHAR(50) NOT NULL DEFAULT 'other',
+  uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE agreement_attachments ADD COLUMN IF NOT EXISTS document_type VARCHAR(50) NOT NULL DEFAULT 'other';
+CREATE INDEX IF NOT EXISTS idx_agreement_attachments_agreement
+  ON agreement_attachments(agreement_id, uploaded_at);
 
 CREATE TABLE IF NOT EXISTS invoices (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

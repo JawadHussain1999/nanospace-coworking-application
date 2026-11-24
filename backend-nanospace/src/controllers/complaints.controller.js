@@ -2,6 +2,7 @@ const router=require('express').Router();
 const pool=require('../models/database.model');
 const ah=require('../utils/asyncHandler');
 const {allowRoles}=require('../middleware/auth');
+const {notifyBranchAdmins}=require('../utils/inAppNotifications');
 const staff=['SUPER_ADMIN','BRANCH_ADMIN','RECEPTION_ADMIN'];
 router.get('/',ah(async(req,res)=>{
  const u=req.user;let result;
@@ -43,8 +44,43 @@ router.post('/',ah(async(req,res)=>{
  }else if(customerId){
   const c=await pool.query('SELECT id FROM customers WHERE id=$1 AND branch_id=$2',[customerId,branch]);if(!c.rowCount)return res.status(404).json({error:'Customer not found.'});customer=c.rows[0].id;
  }
- const result=await pool.query('INSERT INTO complaints(branch_id,customer_id,created_by,title,description,priority) VALUES($1,$2,$3,$4,$5,$6) RETURNING *',[branch,customer,u.id,title,description,priority]);
- res.status(201).json({data:result.rows[0]});
+ const client=await pool.connect();
+ let complaint;
+ try{
+  await client.query('BEGIN');
+  const result=await client.query(
+   `INSERT INTO complaints(branch_id,customer_id,created_by,title,description,priority)
+    VALUES($1,$2,$3,$4,$5,$6) RETURNING *`,
+   [branch,customer,u.id,title,description,priority]
+  );
+  complaint=result.rows[0];
+  const details=await client.query(
+   `SELECT COALESCE(c.full_name, creator.full_name, 'A user') AS submitter,
+           c.company_name, b.name AS branch_name
+    FROM complaints complaint
+    LEFT JOIN customers c ON c.id=complaint.customer_id
+    LEFT JOIN users creator ON creator.id=complaint.created_by
+    LEFT JOIN branches b ON b.id=complaint.branch_id
+    WHERE complaint.id=$1`,
+   [complaint.id]
+  );
+  const item=details.rows[0]||{};
+  const company=item.company_name?` (${item.company_name})`:'';
+  const branchName=item.branch_name?` at ${item.branch_name}`:'';
+  await notifyBranchAdmins(
+   client,
+   complaint.branch_id,
+   'New complaint submitted',
+   `${item.submitter}${company} submitted "${complaint.title}" with ${complaint.priority} priority${branchName}.`
+  );
+  await client.query('COMMIT');
+ }catch(error){
+  await client.query('ROLLBACK');
+  throw error;
+ }finally{
+  client.release();
+ }
+ res.status(201).json({data:complaint});
 }));
 router.patch('/:id/status',allowRoles(...staff),ah(async(req,res)=>{
  const {status,assignedTo}=req.body;

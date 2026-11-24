@@ -4,12 +4,19 @@ import { useAppDispatch, useAppSelector } from '../store/hooks';
 import { logout as logoutAction, setReady, setUser } from '../store/slices/authSlice';
 import { updateUserAccount } from '../store/slices/userAccountsSlice';
 import { readDemoValue, writeDemoValue, removeDemoValue } from '../services/demoStorage';
-import { API_TOKEN_KEY, api, getApiErrorMessage, getApiPayload, isApiEnabled, normalizeApiUser } from '../services/api';
+import { API_TOKEN_KEY, AUTH_SESSION_EXPIRED_EVENT, api, getApiErrorMessage, getApiPayload, isApiEnabled, normalizeApiUser } from '../services/api';
 
 // Compatibility adapter so existing UI components can keep using useAuth while Redux owns global auth state.
 export function AuthProvider({ children }) {
   const dispatch = useAppDispatch();
   const userAccounts = useAppSelector((state) => state.userAccounts);
+
+  useEffect(() => {
+    if (!isApiEnabled) return undefined;
+    const handleExpiredSession = () => dispatch(logoutAction());
+    window.addEventListener(AUTH_SESSION_EXPIRED_EVENT, handleExpiredSession);
+    return () => window.removeEventListener(AUTH_SESSION_EXPIRED_EVENT, handleExpiredSession);
+  }, [dispatch]);
 
   useEffect(() => {
     if (!isApiEnabled) return undefined;

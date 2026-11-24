@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Alert, Badge, Button, Card, CardBody, Spinner, Table } from 'reactstrap';
 import { FiDownload, FiRefreshCw } from 'react-icons/fi';
 import { api, getApiCollection, getApiErrorMessage, isApiEnabled } from '../../services/api';
+import useDataChangeVersion from '../../hooks/useDataChangeVersion';
 
 function formatCreatedAt(value) {
   const date = new Date(value);
@@ -27,6 +28,7 @@ function downloadZip(blob, fileName) {
 }
 
 export default function BackupsManagement() {
+  const dataChangeVersion = useDataChangeVersion();
   const [backups, setBackups] = useState([]);
   const [loading, setLoading] = useState(isApiEnabled);
   const [creating, setCreating] = useState(false);
@@ -65,7 +67,7 @@ export default function BackupsManagement() {
         if (active) setLoading(false);
       });
     return () => { active = false; };
-  }, []);
+  }, [dataChangeVersion]);
 
   const createAndDownloadBackup = async () => {
     setCreating(true);

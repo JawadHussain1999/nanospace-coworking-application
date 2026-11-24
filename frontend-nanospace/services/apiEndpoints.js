@@ -45,6 +45,14 @@ export const apiEndpoints = {
     create: '/inventory',
     update: (id) => `/inventory${idPath(id)}`,
   },
+  otherServices: {
+    list: '/other-services',
+    create: '/other-services',
+    update: (id) => `/other-services${idPath(id)}`,
+    remove: (id) => `/other-services${idPath(id)}`,
+    contactUnlockOrder: (id) => `/other-services${idPath(id)}/contact-unlock/order`,
+    verifyContactUnlock: (id) => `/other-services${idPath(id)}/contact-unlock/verify`,
+  },
   workspaces: {
     list: '/workspaces',
     layout: '/workspaces/layout',
@@ -67,6 +75,7 @@ export const apiEndpoints = {
   quotations: {
     list: '/quotations',
     create: '/quotations',
+    defaults: '/quotations/defaults',
     status: (id) => `/quotations${idPath(id)}/status`,
     pdf: (id) => `/quotations${idPath(id)}/pdf`,
     email: (id) => `/quotations${idPath(id)}/email`,
@@ -106,11 +115,21 @@ export const apiEndpoints = {
   },
   agreements: {
     list: '/agreements',
+    defaults: '/agreements/defaults',
     detail: (id) => `/agreements${idPath(id)}`,
     create: '/agreements',
     update: (id) => `/agreements${idPath(id)}`,
     status: (id) => `/agreements${idPath(id)}/status`,
+    invitation: (id) => `/agreements${idPath(id)}/send-invitation`,
+    accept: (id) => `/agreements${idPath(id)}/accept`,
     pdf: (id) => `/agreements${idPath(id)}/pdf`,
+    attachments: (id) => `/agreements${idPath(id)}/attachments`,
+    attachment: (id, attachmentId) => `/agreements${idPath(id)}/attachments${idPath(attachmentId)}`,
+  },
+  agreementSigning: {
+    detail: (token) => `/agreement-signing${idPath(token)}`,
+    accept: (token) => `/agreement-signing${idPath(token)}/accept`,
+    pdf: (token) => `/agreement-signing${idPath(token)}/pdf`,
   },
   payments: {
     list: '/payments',
@@ -129,6 +148,7 @@ export const apiEndpoints = {
     create: '/invoices',
     update: (id) => `/invoices${idPath(id)}`,
     pdf: (id) => `/invoices${idPath(id)}/pdf`,
+    email: (id) => `/invoices${idPath(id)}/email`,
   },
   expenses: {
     list: '/expenses',

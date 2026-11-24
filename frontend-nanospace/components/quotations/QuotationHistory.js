@@ -6,10 +6,12 @@ import { FiCheckCircle, FiDownload, FiEye, FiFilter, FiMail, FiPlus, FiPrinter }
 import DataTable, { StatusBadge } from '../shared/DataTable';
 import { api, getApiCollection, getApiErrorMessage, isApiEnabled } from '../../services/api';
 import { BRANCHES } from '../../data/mockData';
+import useDataChangeVersion from '../../hooks/useDataChangeVersion';
 
 const money = (amount) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(Number(amount) || 0);
 
 export default function QuotationHistory({ user, refreshToken = 0 }) {
+  const dataChangeVersion = useDataChangeVersion();
   const router = useRouter();
   const isSuperAdmin = String(user?.role || '').toLowerCase() === 'super_admin';
   const isAllBranches = (b) => !b || String(b).trim().toLowerCase() === 'all branches';
@@ -35,11 +37,18 @@ export default function QuotationHistory({ user, refreshToken = 0 }) {
       : (user.branch && !isAllBranches(user.branch) ? { branch: user.branch } : undefined);
     api.quotations.list(params)
       .then((response) => {
-        if (active) setApiQuotations(getApiCollection(response).map((quotation) => ({
+        if (!active) return;
+        const updatedQuotations = getApiCollection(response).map((quotation) => ({
           ...quotation,
           id: quotation.id || quotation._id,
           quotationId: quotation.quotation_number || quotation.id || quotation._id,
-        })));
+        }));
+        setApiQuotations(updatedQuotations);
+        setActiveQuotation((current) => {
+          if (!current) return current;
+          const updated = updatedQuotations.find((quotation) => quotation.id === current.id);
+          return updated ? { ...current, ...updated } : current;
+        });
       })
       .catch((error) => {
         console.error('Could not load quotations:', error);
@@ -47,7 +56,7 @@ export default function QuotationHistory({ user, refreshToken = 0 }) {
       })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [refreshToken, branch, user.branch, user.role, isSuperAdmin]);
+  }, [dataChangeVersion, refreshToken, branch, user.branch, user.role, isSuperAdmin]);
   const isAll = isAllBranches(branch);
   const records = quotations.filter((quotation) => {
     if (isSuperAdmin) {
@@ -108,12 +117,14 @@ export default function QuotationHistory({ user, refreshToken = 0 }) {
     if (!activeQuotation?.id) return;
     setActionBusy('email');
     try {
-      await api.quotations.sendEmail(activeQuotation.quotation_number || activeQuotation.id);
-      setActiveQuotation((current) => ({ ...current, status: 'SENT' }));
+      const response = await api.quotations.sendEmail(activeQuotation.quotation_number || activeQuotation.id);
+      const record = response?.data || response;
+      const sentCount = Number(record?.email_sent_count) || (Number(activeQuotation.email_sent_count) || 0) + 1;
+      setActiveQuotation((current) => ({ ...current, status: record?.status || 'SENT', email_sent_count: sentCount }));
       setApiQuotations((current) => current.map((quote) => (
-        quote.id === activeQuotation.id ? { ...quote, status: 'SENT' } : quote
+        quote.id === activeQuotation.id ? { ...quote, status: record?.status || 'SENT', email_sent_count: sentCount } : quote
       )));
-      setNotice(`Quotation ${activeQuoteNumber} sent to the customer.`);
+      setNotice(`Email sent successfully ${sentCount}. Quotation ${activeQuoteNumber} sent to the customer.`);
     } catch (error) {
       console.error('Could not send quotation email:', error);
       setNotice(getApiErrorMessage(error, 'Quotation email could not be sent.'));
@@ -235,7 +246,7 @@ export default function QuotationHistory({ user, refreshToken = 0 }) {
                 <Button className="action-view" onClick={() => showPdf('view')} disabled={Boolean(actionBusy)}><FiEye />View PDF</Button>
                 <Button className="action-print" onClick={() => showPdf('print')} disabled={Boolean(actionBusy)}><FiPrinter />Print PDF</Button>
                 <Button className="action-download" onClick={() => showPdf('download')} disabled={Boolean(actionBusy)}><FiDownload />Download PDF</Button>
-                <Button className="action-email" onClick={sendQuotationEmail} disabled={Boolean(actionBusy) || !isApiEnabled}><FiMail />Send Email</Button>
+                <Button className="action-email" onClick={sendQuotationEmail} disabled={Boolean(actionBusy) || !isApiEnabled}><FiMail />{Number(activeQuotation.email_sent_count) > 0 ? `Email sent successfully ${activeQuotation.email_sent_count}` : 'Send Email'}</Button>
               {isApiEnabled && activeQuotation.status !== 'ACCEPTED' && (
                 <Button className="action-accepted" onClick={markAccepted} disabled={Boolean(actionBusy)}><FiCheckCircle />Mark as Accepted</Button>
               )}

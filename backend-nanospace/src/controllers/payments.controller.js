@@ -262,7 +262,8 @@ router.post('/razorpay/verify', allowRoles('CUSTOMER'), ah(async (req, res) => {
        JOIN customers customer ON customer.id = pay.customer_id
        JOIN branches branch ON branch.id = pay.branch_id
        LEFT JOIN workspaces workspace ON workspace.id = booking.workspace_id
-       LEFT JOIN inventory_items inventory ON inventory.id = booking.inventory_item_id
+       LEFT JOIN branch_inventory_items inventory
+         ON inventory.inventory_item_id = booking.inventory_item_id AND inventory.branch_id = booking.branch_id
        WHERE pay.id = $1 AND pay.gateway_order_id = $2 AND customer.user_id = $3
        FOR UPDATE OF pay, booking`,
       [requestedPaymentId, submittedOrderId, req.user.id]
@@ -429,7 +430,8 @@ router.post('/:id/receive', allowRoles(...staffRoles), ah(async (req, res) => {
        JOIN customers customer ON customer.id=pay.customer_id
        JOIN branches branch ON branch.id=pay.branch_id
        LEFT JOIN workspaces workspace ON workspace.id=booking.workspace_id
-       LEFT JOIN inventory_items inventory ON inventory.id=booking.inventory_item_id
+       LEFT JOIN branch_inventory_items inventory
+         ON inventory.inventory_item_id=booking.inventory_item_id AND inventory.branch_id=booking.branch_id
        WHERE (pay.id::text=$1 OR pay.payment_number=$1)${scope}
        FOR UPDATE OF pay, booking`,
       params

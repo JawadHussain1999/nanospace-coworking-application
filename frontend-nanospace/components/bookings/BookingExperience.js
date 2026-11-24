@@ -11,6 +11,7 @@ import { hydrateInventory } from '../../store/slices/inventorySlice';
 import { showSuccess, showError } from '../../utils/toast';
 import { api, getApiCollection, getApiErrorMessage, getApiPayload, isApiEnabled, normalizeApiCustomer, normalizeInventoryItem } from '../../services/api';
 import CustomerQuickCreateModal from '../customers/CustomerQuickCreateModal';
+import useDataChangeVersion from '../../hooks/useDataChangeVersion';
 
 const money = n => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(Number(n) || 0);
 const RAZORPAY_BOOKING_PAYMENT_URL = 'https://razorpay.me/@nanospaceinfraprivatelimited';
@@ -49,6 +50,7 @@ const categoryDefs = [
 ];
 
 export default function BookingExperience({ user }) {
+  const dataChangeVersion = useDataChangeVersion();
   const dispatch = useDispatch();
   const inventory = useSelector((state) => state.inventory);
   const localBookings = useSelector((state) => state.workspace.bookings);
@@ -68,6 +70,7 @@ export default function BookingExperience({ user }) {
   const [apiAvailabilityContext, setApiAvailabilityContext] = useState('');
   const [apiAvailabilityLoaded, setApiAvailabilityLoaded] = useState(false);
   const [apiBranches, setApiBranches] = useState([]);
+  const [apiBranchIds, setApiBranchIds] = useState({});
   const [apiBranchFloorCounts, setApiBranchFloorCounts] = useState({});
   const [apiWorkspaces, setApiWorkspaces] = useState([]);
   const branchCustomers = useMemo(() => {
@@ -124,22 +127,27 @@ export default function BookingExperience({ user }) {
     let active = true;
     const loadCatalogues = async () => {
       try {
-        const inventoryResult = await api.inventory.list();
-        const apiItems = getApiCollection(inventoryResult).map(normalizeInventoryItem).filter(Boolean);
-        const combined = apiItems.length > 0 ? apiItems : defaultInventory;
-        if (active) dispatch(hydrateInventory(combined));
         const [branchResult, workspaceResult] = await Promise.all([
           api.branches.list(canChooseBranch ? undefined : { branch: user.branch }),
-          api.workspaces.list(canChooseBranch ? undefined : { branch: user.branch }),
+          api.workspaces.list(isCustomer
+            ? { branchId: user.branch_id || user.branch }
+            : canChooseBranch ? undefined : { branch: user.branch }),
         ]);
         if (active) {
           const branchRecords = getApiCollection(branchResult);
-          const branchNames = branchRecords.map((branch) =>
+          const activeBranchRecords = branchRecords.filter((branch) =>
+            branch.is_active !== false && branch.isActive !== false
+          );
+          const branchNames = activeBranchRecords.map((branch) =>
             branch.name || branch.branchName || branch.branch_name
           ).filter(Boolean);
+          setApiBranchIds(Object.fromEntries(activeBranchRecords.map((branch) => [
+            String(branch.name || branch.branchName || branch.branch_name || '').toLowerCase(),
+            branch.id || branch._id,
+          ])));
           const workspaceRecords = getApiCollection(workspaceResult);
           setApiBranches(branchNames);
-          setApiBranchFloorCounts(Object.fromEntries(branchRecords.map((branch) => [
+          setApiBranchFloorCounts(Object.fromEntries(activeBranchRecords.map((branch) => [
             branch.name || branch.branchName || branch.branch_name,
             Number(branch.floorCount ?? branch.floor_count) || 1
           ])));
@@ -200,9 +208,44 @@ export default function BookingExperience({ user }) {
     };
     loadCatalogues();
     return () => { active = false; };
-  }, [canChooseBranch, dispatch, getValues, setValue, user.branch, user.role]);
+  }, [canChooseBranch, dataChangeVersion, dispatch, getValues, isCustomer, setValue, user.branch, user.branch_id, user.role]);
 
-  const rawInventory = inventory && inventory.length > 0 ? inventory : defaultInventory;
+  const selectedBranchId = apiBranchIds[String(values.branch || '').toLowerCase()];
+  useEffect(() => {
+    if (!isApiEnabled || !isCustomer || !selectedBranchId) return undefined;
+    let active = true;
+    api.workspaces.list({ branchId: selectedBranchId })
+      .then((response) => {
+        if (active) setApiWorkspaces(getApiCollection(response));
+      })
+      .catch((error) => {
+        console.error('Could not load workspaces for the selected booking branch:', error);
+        if (active) setApiNotice(getApiErrorMessage(error, 'Workspaces could not be loaded for the selected branch.'));
+      });
+    return () => { active = false; };
+  }, [isCustomer, selectedBranchId]);
+
+  useEffect(() => {
+    if (!isApiEnabled) return undefined;
+    let active = true;
+    if (!selectedBranchId) {
+      dispatch(hydrateInventory([]));
+      return () => { active = false; };
+    }
+    setCatalogueLoading(true);
+    api.inventory.list({ branchId: selectedBranchId })
+      .then((response) => {
+        if (active) dispatch(hydrateInventory(getApiCollection(response).map(normalizeInventoryItem).filter(Boolean)));
+      })
+      .catch((error) => {
+        console.error('Could not load branch inventory for booking:', error);
+        if (active) setApiNotice(getApiErrorMessage(error, 'Branch inventory could not be loaded.'));
+      })
+      .finally(() => { if (active) setCatalogueLoading(false); });
+    return () => { active = false; };
+  }, [dispatch, selectedBranchId]);
+
+  const rawInventory = isApiEnabled ? inventory : (inventory?.length ? inventory : defaultInventory);
   const activeInventory = useMemo(() => rawInventory.filter(item => item.status === 'Active'), [rawInventory]);
   const parkingItem = activeInventory.find(item => item.id === PARKING_INVENTORY_ID || /parking/i.test(item.name));
   const bookableInventory = useMemo(() => activeInventory.filter(item => item.id !== PARKING_INVENTORY_ID && !/parking/i.test(item.name)), [activeInventory]);
@@ -283,7 +326,7 @@ export default function BookingExperience({ user }) {
       setValue('customerName', customer.name || '', { shouldValidate: true, shouldDirty: true });
       setValue('email', customer.email || '', { shouldValidate: true, shouldDirty: true });
       setValue('phone', customer.phone || '', { shouldValidate: true, shouldDirty: true });
-      if (canChooseBranch && customer.branch) setValue('branch', customer.branch);
+
     } else {
       setValue('customerName', '', { shouldValidate: true, shouldDirty: true });
       setValue('email', '', { shouldValidate: true, shouldDirty: true });
@@ -995,8 +1038,8 @@ export default function BookingExperience({ user }) {
                       ))}
                     </Input>
                     {canCreateCustomers && (
-                      <Button type="button" color="link" size="sm" className="p-0 mt-1" onClick={() => setCustomerQuickCreateOpen(true)}>
-                        <FiPlus className="me-1" />Add customer
+                      <Button type="button" size="sm" className="customer-quick-add-button" onClick={() => setCustomerQuickCreateOpen(true)}>
+                        <FiPlus className="customer-quick-add-button-icon" />Add customer
                       </Button>
                     )}
                   </FormGroup>
@@ -1281,7 +1324,6 @@ export default function BookingExperience({ user }) {
           setValue('customerName', createdCustomer.name || '', { shouldValidate: true, shouldDirty: true });
           setValue('email', createdCustomer.email || '', { shouldValidate: true, shouldDirty: true });
           setValue('phone', createdCustomer.phone || '', { shouldValidate: true, shouldDirty: true });
-          if (canChooseBranch && createdCustomer.branch) setValue('branch', createdCustomer.branch);
           clearErrors(['customerName', 'email', 'phone']);
         }}
       />

@@ -34,6 +34,7 @@ import {
 } from 'reactstrap';
 import { ROLE_LABELS } from '../../utils/permissions';
 import { api, getApiCollection, getApiErrorMessage, isApiEnabled } from '../../services/api';
+import useDataChangeVersion from '../../hooks/useDataChangeVersion';
 import UserAvatar from '../shared/UserAvatar';
 import ConnectedNetwork from './ConnectedNetwork';
 import { showSuccess, showError } from '../../utils/toast';
@@ -107,6 +108,7 @@ export function TopbarLiveClock() {
 }
 
 export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout, onSaveProfile }) {
+  const dataChangeVersion = useDataChangeVersion();
   const prefersReducedMotion = useSyncExternalStore(
     subscribeToReducedMotion,
     getReducedMotionPreference,
@@ -152,7 +154,7 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
             const newOnes = mapped.filter((n) => !prevIds.has(n.id) && !n.read);
             if (newOnes.length > 0) {
               const newest = newOnes[0];
-              showSuccess(`🔔 ${newest.title || 'New Booking Alert'}`);
+              showSuccess(`🔔 ${newest.title || 'New notification'}`);
             }
             return mapped;
           });
@@ -169,7 +171,7 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
       }
     };
 
-    loadNotifications(false);
+    loadNotifications(dataChangeVersion > 0);
 
     // Auto-poll every 12 seconds so Super Admin and Branch Admin see bookings live
     const pollTimer = setInterval(() => {
@@ -180,7 +182,7 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
       active = false;
       clearInterval(pollTimer);
     };
-  }, [user?.id]);
+  }, [dataChangeVersion, user?.id]);
 
   const openProfile = () => {
     setProfile({

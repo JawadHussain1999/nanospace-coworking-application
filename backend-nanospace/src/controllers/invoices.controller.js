@@ -29,8 +29,8 @@ async function findInvoiceBranch(branch) {
   if (!branch) return null;
   const branchValue = String(branch);
   const result = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(branchValue)
-    ? await pool.query('SELECT id, name, code FROM branches WHERE id = $1', [branchValue])
-    : await pool.query('SELECT id, name, code FROM branches WHERE name ILIKE $1 OR code ILIKE $1 LIMIT 1', [branchValue]);
+    ? await pool.query('SELECT id, name, code FROM branches WHERE id = $1 AND is_active=TRUE', [branchValue])
+    : await pool.query('SELECT id, name, code FROM branches WHERE (name ILIKE $1 OR code ILIKE $1) AND is_active=TRUE LIMIT 1', [branchValue]);
   return result.rows[0] || null;
 }
 
@@ -143,25 +143,28 @@ router.post('/', allowRoles(...staffRoles), ah(async (req, res) => {
   const u = req.user;
   const { customerId, customer, branchId, branch, dueDate, date, totalAmount, amount, subtotal: requestedSubtotal, taxAmount: requestedTax, paidAmount: requestedPaidAmount, items: requestedItems, status = 'PENDING', notes } = req.body;
 
-  let branchResolved = u.role === 'SUPER_ADMIN' ? (branchId || branch) : u.branch_id;
-  if (branchResolved && !/^[0-9a-f]{8}-/i.test(branchResolved)) {
-    const bRes = await pool.query('SELECT id FROM branches WHERE name ILIKE $1 OR code ILIKE $1 LIMIT 1', [branchResolved]);
-    branchResolved = bRes.rows[0]?.id || u.branch_id;
-  }
-  if (!branchResolved) {
-    const bRes = await pool.query('SELECT id FROM branches LIMIT 1');
-    branchResolved = bRes.rows[0]?.id;
-  }
+  const invoiceBranch = await findInvoiceBranch(u.role === 'SUPER_ADMIN' ? (branchId || branch) : u.branch_id);
+  if (!invoiceBranch) return res.status(400).json({ error: 'Select an active branch to create the invoice.' });
+  const branchResolved = invoiceBranch.id;
 
   let custId = customerId;
   if (!custId || !/^[0-9a-f]{8}-/i.test(custId)) {
-    const cRes = await pool.query('SELECT id FROM customers WHERE full_name ILIKE $1 OR email ILIKE $1 LIMIT 1', [customer || '']);
+    const customerScope = u.role === 'SUPER_ADMIN' ? '' : ' AND branch_id=$2';
+    const customerParams = u.role === 'SUPER_ADMIN' ? [customer || ''] : [customer || '', branchResolved];
+    const cRes = await pool.query(
+      `SELECT id FROM customers WHERE (full_name ILIKE $1 OR email ILIKE $1)${customerScope} LIMIT 1`,
+      customerParams
+    );
     custId = cRes.rows[0]?.id;
   }
-  if (!custId) {
-    const cRes = await pool.query('SELECT id FROM customers LIMIT 1');
-    custId = cRes.rows[0]?.id;
-  }
+  if (!custId) return res.status(404).json({ error: 'Select a customer you are authorized to use.' });
+  const customerScope = u.role === 'SUPER_ADMIN' ? '' : ' AND branch_id=$2';
+  const customerParams = u.role === 'SUPER_ADMIN' ? [custId] : [custId, branchResolved];
+  const customerResult = await pool.query(
+    `SELECT id FROM customers WHERE id=$1${customerScope}`,
+    customerParams
+  );
+  if (!customerResult.rowCount) return res.status(404).json({ error: 'Select a customer you are authorized to use.' });
 
   if (requestedItems !== undefined && !Array.isArray(requestedItems)) {
     return res.status(400).json({ error: 'Invoice items must be an array.' });
@@ -175,8 +178,11 @@ router.post('/', allowRoles(...staffRoles), ah(async (req, res) => {
       return res.status(400).json({ error: 'Every invoice line must reference a valid inventory item.' });
     }
     const inventoryResult = await pool.query(
-      'SELECT id, name, description, hsn_sac, rate, unit FROM inventory_items WHERE id = ANY($1::uuid[]) AND is_active = TRUE AND sellable = TRUE',
-      [inventoryIds]
+      `SELECT item.inventory_item_id AS id,item.name,item.description,item.hsn_sac,item.rate,item.unit,item.tax_percent
+       FROM branch_inventory_items item
+       WHERE item.inventory_item_id=ANY($1::uuid[]) AND item.branch_id=$2
+         AND item.is_active=TRUE AND item.sellable=TRUE`,
+      [inventoryIds, branchResolved]
     );
     if (inventoryResult.rowCount !== inventoryIds.length) {
       return res.status(400).json({ error: 'One or more invoice products are unavailable.' });
@@ -188,16 +194,25 @@ router.post('/', allowRoles(...staffRoles), ah(async (req, res) => {
       if (!Number.isFinite(quantity) || quantity <= 0) {
         throw Object.assign(new Error('Invoice item quantities must be greater than zero.'), { status: 400 });
       }
-      const unitRate = Number(inventoryItem.rate);
+      const requestedRate = line.unitRate ?? line.rate;
+      const unitRate = requestedRate === undefined ? Number(inventoryItem.rate) : Number(requestedRate);
+      const name = line.name === undefined ? inventoryItem.name : String(line.name).trim();
+      const description = line.description === undefined ? inventoryItem.description : String(line.description).trim();
+      if (!Number.isFinite(unitRate) || unitRate < 0) {
+        throw Object.assign(new Error('Invoice item prices must be valid non-negative amounts.'), { status: 400 });
+      }
+      if (!name || name.length > 180 || description.length > 1000) {
+        throw Object.assign(new Error('Invoice item names are required and descriptions must be 1,000 characters or fewer.'), { status: 400 });
+      }
       return {
         inventoryItemId: inventoryItem.id,
-        name: inventoryItem.name,
-        description: inventoryItem.description,
+        name,
+        description,
         hsn_sac: inventoryItem.hsn_sac,
         unit: inventoryItem.unit,
         quantity,
         unitRate,
-        taxPercent: 18,
+        taxPercent: Number(inventoryItem.tax_percent),
         subtotal: Number((unitRate * quantity).toFixed(2)),
       };
     });
@@ -210,22 +225,16 @@ router.post('/', allowRoles(...staffRoles), ah(async (req, res) => {
     ? itemSubtotal
     : Number(Number(requestedSubtotal ?? 0).toFixed(2));
   const tax = invoiceItems.length
-    ? Number((subtotal * 0.18).toFixed(2))
+    ? Number(invoiceItems.reduce((sum, item) =>
+      sum + Number((item.subtotal * item.taxPercent / 100).toFixed(2)), 0).toFixed(2))
     : Number(Number(requestedTax ?? 0).toFixed(2));
   const total = invoiceItems.length
     ? Number((subtotal + tax).toFixed(2))
     : Number(totalAmount ?? (typeof amount === 'string' ? amount.replace(/[^\d.]/g, '') : amount) ?? subtotal + tax);
   const paid = Number(requestedPaidAmount ?? 0);
   if (invoiceItems.length) {
-    let accruedSubtotal = 0;
-    let allocatedTax = 0;
-    invoiceItems = invoiceItems.map((item, index) => {
-      accruedSubtotal += item.subtotal;
-      const roundedTax = index === invoiceItems.length - 1
-        ? tax
-        : Number((accruedSubtotal * 0.18).toFixed(2));
-      const taxAmount = Number((roundedTax - allocatedTax).toFixed(2));
-      allocatedTax = roundedTax;
+    invoiceItems = invoiceItems.map((item) => {
+      const taxAmount = Number((item.subtotal * item.taxPercent / 100).toFixed(2));
       return {
         ...item,
         taxAmount,
@@ -237,9 +246,6 @@ router.post('/', allowRoles(...staffRoles), ah(async (req, res) => {
       !Number.isFinite(tax) || tax < 0 || !Number.isFinite(paid) || paid < 0 || paid > total) {
     return res.status(400).json({ error: 'Invoice amounts must be valid non-negative values, and payment cannot exceed the invoice total.' });
   }
-  const invoiceBranch = await findInvoiceBranch(branchResolved);
-  if (!invoiceBranch) return res.status(400).json({ error: 'A valid branch is required to create an invoice.' });
-
   const client = await pool.connect();
   let result;
   let transactionStarted = false;
@@ -273,47 +279,72 @@ router.post('/', allowRoles(...staffRoles), ah(async (req, res) => {
     [result.rows[0].id]
   );
   const createdInvoice = invoiceResult.rows[0];
-  let emailStatus = 'no_email';
-  const customerEmail = String(createdInvoice.customer_email || '').trim();
-  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
-    try {
-      const { sendInvoiceEmail } = require('../utils/mailer');
-      const pdf = await generateInvoicePdf(createdInvoice);
-      const formatEmailDate = (value) => value
-        ? new Date(value).toLocaleDateString('en-IN', {
-          day: '2-digit',
-          month: 'short',
-          year: 'numeric',
-          timeZone: 'Asia/Kolkata',
-        })
-        : '—';
-      await sendInvoiceEmail({
-        email: customerEmail,
-        customerName: createdInvoice.customer_name,
-        invoiceNumber: createdInvoice.invoice_number,
-        invoiceDate: formatEmailDate(createdInvoice.issue_date),
-        dueDate: formatEmailDate(createdInvoice.due_date),
-        branchName: createdInvoice.branch_name || invoiceBranch.name,
-        branchAddress: createdInvoice.branch_address || '',
-        total: createdInvoice.total_amount,
-        pdf,
-      });
-      emailStatus = 'sent';
-    } catch (error) {
-      console.error(`Invoice ${createdInvoice.invoice_number} was created, but its email could not be sent:`, error.message);
-      emailStatus = 'failed';
-    }
-  }
-
   res.status(201).json({
     data: {
       ...createdInvoice,
       id: createdInvoice.invoice_number,
       amount: `₹${Number(createdInvoice.total_amount || 0).toLocaleString('en-IN')}`,
-      emailStatus,
     },
-    emailStatus,
   });
+}));
+
+router.post('/:id/email', allowRoles(...staffRoles), ah(async (req, res) => {
+  const params = [req.params.id];
+  let scope = 'TRUE';
+  if (req.user.role !== 'SUPER_ADMIN') {
+    params.push(req.user.branch_id);
+    scope = `inv.branch_id = $${params.length}`;
+  }
+  const result = await pool.query(
+    `SELECT inv.*, c.full_name AS customer_name, c.email AS customer_email,
+            b.name AS branch_name, b.address AS branch_address
+     FROM invoices inv
+     JOIN customers c ON c.id = inv.customer_id
+     LEFT JOIN branches b ON b.id = inv.branch_id
+     WHERE (inv.id::text = $1 OR inv.invoice_number = $1) AND ${scope}
+     LIMIT 1`,
+    params
+  );
+  if (!result.rowCount) return res.status(404).json({ error: 'Invoice not found.' });
+
+  const invoice = result.rows[0];
+  const customerEmail = String(invoice.customer_email || '').trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
+    return res.status(400).json({ error: 'The selected customer does not have a valid email address.' });
+  }
+
+  try {
+    const { sendInvoiceEmail } = require('../utils/mailer');
+    const pdf = await generateInvoicePdf(invoice);
+    const formatEmailDate = (value) => value
+      ? new Date(value).toLocaleDateString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        timeZone: 'Asia/Kolkata',
+      })
+      : '—';
+    await sendInvoiceEmail({
+      email: customerEmail,
+      customerName: invoice.customer_name,
+      invoiceNumber: invoice.invoice_number,
+      invoiceDate: formatEmailDate(invoice.issue_date),
+      dueDate: formatEmailDate(invoice.due_date),
+      branchName: invoice.branch_name || '',
+      branchAddress: invoice.branch_address || '',
+      total: invoice.total_amount,
+      pdf,
+    });
+  } catch (error) {
+    console.error(`Could not email invoice ${invoice.invoice_number} to its customer:`, error.message);
+    return res.status(502).json({
+      error: error.message.includes('SMTP is not configured')
+        ? error.message
+        : 'The invoice email could not be delivered. Check the SMTP configuration and try again.',
+    });
+  }
+
+  res.json({ data: { invoice_number: invoice.invoice_number, email: customerEmail } });
 }));
 
 router.patch('/:id', allowRoles(...staffRoles), ah(async (req, res) => {

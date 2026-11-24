@@ -3,6 +3,7 @@ const multer = require('multer');
 const pool = require('../models/database.model');
 const ah = require('../utils/asyncHandler');
 const { allowRoles } = require('../middleware/auth');
+const { notifyBranchAdmins, notifyUser } = require('../utils/inAppNotifications');
 const upload = multer({ limits: { fileSize: 10 * 1024 * 1024 } }); // 10MB limit
 
 router.get('/', ah(async (req, res) => {
@@ -98,7 +99,21 @@ router.get('/employee/:id', ah(async (req, res) => {
 }));
 
 router.get('/:id', ah(async (req, res) => {
-  const result = await pool.query('SELECT * FROM documents WHERE id = $1', [req.params.id]);
+  const params = [req.params.id];
+  let sql = 'SELECT d.* FROM documents d WHERE d.id = $1';
+  if (req.user.role === 'CUSTOMER') {
+    params.push(req.user.id);
+    sql += ` AND (d.user_id = $${params.length} OR EXISTS (
+      SELECT 1 FROM customers c WHERE c.id = d.customer_id AND c.user_id = $${params.length}
+    ))`;
+  } else if (req.user.role === 'EMPLOYEE') {
+    params.push(req.user.id);
+    sql += ` AND d.user_id = $${params.length}`;
+  } else if (req.user.role !== 'SUPER_ADMIN') {
+    params.push(req.user.branch_id);
+    sql += ` AND d.branch_id = $${params.length}`;
+  }
+  const result = await pool.query(sql, params);
   if (!result.rowCount) return res.status(404).json({ error: 'Document not found.' });
   const doc = result.rows[0];
 
@@ -126,6 +141,13 @@ router.post('/upload', upload.single('file'), ah(async (req, res) => {
   if (!file) return res.status(400).json({ error: 'A file is required for document upload.' });
 
   const { customerId, employeeId, documentType, branch } = req.body;
+  const allowedDocumentTypes = ['Aadhar Card', 'PAN Card', 'Company Inc.'];
+  const selectedDocumentType = allowedDocumentTypes.find(
+    (type) => type.toLowerCase() === String(documentType || '').trim().toLowerCase()
+  );
+  if (!selectedDocumentType) {
+    return res.status(400).json({ error: `Document type must be one of: ${allowedDocumentTypes.join(', ')}.` });
+  }
   let branchId = u.branch_id;
   if (branch) {
     const bRes = await pool.query('SELECT id FROM branches WHERE name ILIKE $1 OR code ILIKE $1 LIMIT 1', [branch]);
@@ -159,14 +181,44 @@ router.post('/upload', upload.single('file'), ah(async (req, res) => {
     }
   }
 
-  const result = await pool.query(
-    `INSERT INTO documents(customer_id, user_id, branch_id, document_type, file_name, mime_type, file_size, file_data, status, uploaded_by)
-     VALUES($1, $2, $3, $4, $5, $6, $7, $8, 'PENDING', $9)
-     RETURNING id, customer_id, user_id, branch_id, document_type, file_name, mime_type, file_size, status, created_at`,
-    [custId, targetUserId, branchId, documentType || 'Other', file.originalname, file.mimetype, file.size, file.buffer, u.id]
-  );
+  const client = await pool.connect();
+  let document;
+  try {
+    await client.query('BEGIN');
+    const result = await client.query(
+      `INSERT INTO documents(customer_id, user_id, branch_id, document_type, file_name, mime_type, file_size, file_data, status, uploaded_by)
+       VALUES($1, $2, $3, $4, $5, $6, $7, $8, 'PENDING', $9)
+       RETURNING id, customer_id, user_id, branch_id, document_type, file_name, mime_type, file_size, status, created_at`,
+      [custId, targetUserId, branchId, selectedDocumentType, file.originalname, file.mimetype, file.size, file.buffer, u.id]
+    );
+    document = result.rows[0];
+    const subject = await client.query(
+      `SELECT COALESCE(c.full_name, employee.full_name, 'A customer') AS name,
+              b.name AS branch_name
+       FROM documents d
+       LEFT JOIN customers c ON c.id = d.customer_id
+       LEFT JOIN users employee ON employee.id = d.user_id
+       LEFT JOIN branches b ON b.id = d.branch_id
+       WHERE d.id = $1`,
+      [document.id]
+    );
+    const details = subject.rows[0] || {};
+    const companyDocument = selectedDocumentType === 'Company Inc.';
+    await notifyBranchAdmins(
+      client,
+      document.branch_id,
+      companyDocument ? 'Company KYC document submitted' : 'KYC document submitted',
+      `${details.name} submitted ${selectedDocumentType} (${file.originalname}) for review${details.branch_name ? ` at ${details.branch_name}` : ''}.`
+    );
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 
-  res.status(201).json({ data: result.rows[0] });
+  res.status(201).json({ data: document });
 }));
 
 router.patch('/:id/status', allowRoles('SUPER_ADMIN', 'BRANCH_ADMIN', 'RECEPTION_ADMIN'), ah(async (req, res) => {
@@ -175,19 +227,52 @@ router.patch('/:id/status', allowRoles('SUPER_ADMIN', 'BRANCH_ADMIN', 'RECEPTION
     return res.status(400).json({ error: 'Document status must be APPROVED or REJECTED.' });
   }
 
-  const params = [req.params.id, status, req.user.id];
-  let sql = `UPDATE documents
-             SET status=$2, reviewed_by=$3, reviewed_at=NOW(), updated_at=NOW()
-             WHERE id=$1`;
-  if (req.user.role !== 'SUPER_ADMIN') {
-    params.push(req.user.branch_id);
-    sql += ` AND branch_id=$${params.length}`;
-  }
-  sql += ' RETURNING id, document_type, file_name, status, reviewed_at';
+  const client = await pool.connect();
+  let document;
+  try {
+    await client.query('BEGIN');
+    const params = [req.params.id];
+    let sql = `SELECT d.id, d.document_type, d.file_name, d.status, d.customer_id,
+                      COALESCE(c.user_id, d.user_id) AS owner_user_id
+               FROM documents d
+               LEFT JOIN customers c ON c.id = d.customer_id
+               WHERE d.id = $1`;
+    if (req.user.role !== 'SUPER_ADMIN') {
+      params.push(req.user.branch_id);
+      sql += ` AND d.branch_id = $${params.length}`;
+    }
+    sql += ' FOR UPDATE OF d';
+    const existing = await client.query(sql, params);
+    if (!existing.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Document not found.' });
+    }
 
-  const result = await pool.query(sql, params);
-  if (!result.rowCount) return res.status(404).json({ error: 'Document not found.' });
-  res.json({ data: result.rows[0] });
+    const current = existing.rows[0];
+    const result = await client.query(
+      `UPDATE documents
+       SET status = $2, reviewed_by = $3, reviewed_at = NOW(), updated_at = NOW()
+       WHERE id = $1
+       RETURNING id, document_type, file_name, status, reviewed_at`,
+      [current.id, status, req.user.id]
+    );
+    document = result.rows[0];
+    if (current.status !== status) {
+      await notifyUser(
+        client,
+        current.owner_user_id,
+        `KYC document ${status.toLowerCase()}`,
+        `Your ${current.document_type} document (${current.file_name}) was ${status.toLowerCase()}.`
+      );
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+  res.json({ data: document });
 }));
 
 router.delete('/:id', ah(async (req, res) => {

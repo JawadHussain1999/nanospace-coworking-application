@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/router';
-import { Alert, Button, Col, Form, FormGroup, Input, Label, Modal, ModalBody, ModalFooter, ModalHeader, Row } from 'reactstrap';
+import { Alert, Button, Col, FormGroup, Input, Label, Modal, ModalBody, ModalFooter, ModalHeader, Row } from 'reactstrap';
 import { FiArrowLeft, FiDownload, FiMail, FiPlus, FiSearch, FiTrash2 } from 'react-icons/fi';
 import { SiWhatsapp } from 'react-icons/si';
 import { useDispatch, useSelector } from 'react-redux';
@@ -9,6 +9,8 @@ import { getQuotationBranchDetails, getQuotationNumberPrefix } from '../../data/
 import { addQuotation } from '../../store/slices/workspaceSlice';
 import { hydrateInventory } from '../../store/slices/inventorySlice';
 import { showSuccess, showError } from '../../utils/toast';
+import useDataChangeVersion from '../../hooks/useDataChangeVersion';
+import CustomerQuickCreateModal from '../customers/CustomerQuickCreateModal';
 import {
   api,
   getApiCollection,
@@ -92,17 +94,17 @@ function amountInWords(value) {
 }
 
 export default function QuotationBuilder({ user, onSaved }) {
+  const dataChangeVersion = useDataChangeVersion();
   const router = useRouter();
   const dispatch = useDispatch();
   const inventory = useSelector((state) => state.inventory);
   const savedQuotations = useSelector((state) => state.workspace.quotations);
   const [apiCustomers, setApiCustomers] = useState([]);
+  const [apiBranches, setApiBranches] = useState([]);
   const [createdCustomers, setCreatedCustomers] = useState([]);
   const [apiQuotations, setApiQuotations] = useState([]);
   const [customerId, setCustomerId] = useState('');
   const [customerModalOpen, setCustomerModalOpen] = useState(false);
-  const [customerSaving, setCustomerSaving] = useState(false);
-  const [customerDraft, setCustomerDraft] = useState({ name: '', email: '', phone: '', company: '' });
   const [branch, setBranch] = useState(() => getInitialQuotationBranch(user.branch));
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState([]);
@@ -118,6 +120,9 @@ export default function QuotationBuilder({ user, onSaved }) {
   const [referenceNumber, setReferenceNumber] = useState('');
   const [subject, setSubject] = useState('');
   const [termsAndConditions, setTermsAndConditions] = useState(terms.join('\n'));
+  const [saveTermsForFuture, setSaveTermsForFuture] = useState(false);
+  const [savingTermsDefault, setSavingTermsDefault] = useState(false);
+  const termsEditVersion = useRef(0);
   const [validUntil, setValidUntil] = useState('');
   const [notes, setNotes] = useState('');
   const [notice, setNotice] = useState('');
@@ -125,6 +130,7 @@ export default function QuotationBuilder({ user, onSaved }) {
   const [pdfBusy, setPdfBusy] = useState(false);
   const [emailBusy, setEmailBusy] = useState(false);
   const [whatsappBusy, setWhatsappBusy] = useState(false);
+  const [emailSentCount, setEmailSentCount] = useState(0);
   const [savedQuoteNumber, setSavedQuoteNumber] = useState(null);
 
   const customers = isApiEnabled ? apiCustomers : [...demoCustomers, ...createdCustomers];
@@ -144,7 +150,7 @@ export default function QuotationBuilder({ user, onSaved }) {
     return String(first.id).localeCompare(String(second.id));
   });
   const lines = selected.map((item) => {
-    const quantity = Math.max(1, Number(quantities[item.id] || 1));
+    const quantity = Number(quantities[item.id] ?? 1);
     return { ...item, quantity, lineTotal: Number((Number(item.rate) * quantity).toFixed(2)) };
   });
   const subtotal = Number(lines.reduce((sum, item) => sum + item.lineTotal, 0).toFixed(2));
@@ -155,73 +161,97 @@ export default function QuotationBuilder({ user, onSaved }) {
   const total = Number((taxableAmount + taxAmount).toFixed(2));
   const quotationSaved = Boolean(savedQuoteNumber);
 
+  useEffect(() => {
+    let active = true;
+    const editVersionAtStart = termsEditVersion.current;
+    const applySavedTerms = (value) => {
+      if (!active || termsEditVersion.current !== editVersionAtStart) return;
+      setTermsAndConditions(typeof value === 'string' ? value : terms.join('\n'));
+    };
+
+    if (isApiEnabled) {
+      api.quotations.getDefaults(branch)
+        .then((response) => applySavedTerms(getApiPayload(response)?.termsAndConditions))
+        .catch((error) => {
+          console.error('Could not load quotation terms defaults:', error);
+          if (active) setNotice(getApiErrorMessage(error, 'Saved quotation terms could not be loaded.'));
+        });
+    } else {
+      Promise.resolve()
+        .then(() => window.localStorage.getItem(`nanospace-quotation-terms:${branch}`))
+        .then(applySavedTerms)
+        .catch((error) => {
+          console.error('Could not load quotation terms defaults:', error);
+          if (active) setNotice('Saved quotation terms could not be loaded from this browser.');
+        });
+    }
+
+    return () => { active = false; };
+  }, [branch]);
+
   const invalidateSavedQuotation = () => {
     if (!savedQuoteNumber) return;
     setSavedQuoteNumber(null);
+    setEmailSentCount(0);
     setNotice(`Quotation ${savedQuoteNumber} remains saved. Save again to create a quotation for the updated details.`);
   };
 
-  const openCreateCustomer = () => {
-    setCustomerDraft({ name: '', email: '', phone: '', company: '' });
-    setCustomerModalOpen(true);
+  const changeBranch = (nextBranch) => {
+    if (nextBranch === branch) return;
+    invalidateSavedQuotation();
+    setBranch(nextBranch);
+    setSelected([]);
+    setQuantities({});
+    setPendingProducts([]);
   };
 
-  const createCustomer = async (event) => {
-    event.preventDefault();
-    const name = customerDraft.name.trim();
-    const email = customerDraft.email.trim().toLowerCase();
-    const phone = customerDraft.phone.trim();
-    if (!name || !email || !phone) {
-      setNotice('Customer name, email, and phone are required.');
-      return;
-    }
-
-    setCustomerSaving(true);
+  const saveQuotationTermsDefault = async (checked) => {
+    setSaveTermsForFuture(checked);
+    if (!checked) return;
+    setSavingTermsDefault(true);
     try {
-      let newCustomer;
       if (isApiEnabled) {
-        const response = await api.customers.create({
-          fullName: name,
-          email,
-          phone,
-          companyName: customerDraft.company.trim(),
-          branch,
-        });
-        newCustomer = normalizeApiCustomer(getApiPayload(response));
-        setApiCustomers((current) => [newCustomer, ...current.filter((item) => item.id !== newCustomer.id)]);
+        await api.quotations.saveDefaults(branch, { termsAndConditions });
       } else {
-        newCustomer = {
-          id: `local-customer-${Date.now()}`,
-          name,
-          email,
-          phone,
-          company: customerDraft.company.trim(),
-          branch,
-          status: 'Active',
-        };
-        setCreatedCustomers((current) => [newCustomer, ...current]);
+        window.localStorage.setItem(`nanospace-quotation-terms:${branch}`, termsAndConditions);
       }
-
-      invalidateSavedQuotation();
-      setCustomerId(String(newCustomer.id || newCustomer._id || newCustomer.email));
-      setCustomerModalOpen(false);
-      setNotice(isApiEnabled ? 'Customer created and selected for this quotation.' : 'Customer added for this quotation.');
-      showSuccess(isApiEnabled ? 'Customer created and selected.' : 'Customer added for this quotation.');
+      setNotice('Terms and conditions saved as the default for future quotations in this branch.');
     } catch (error) {
-      console.error('Could not create customer from quotation:', error);
-      const message = getApiErrorMessage(error, 'Customer could not be created.');
-      setNotice(message);
-      showError(message);
+      console.error('Could not save quotation terms defaults:', error);
+      setSaveTermsForFuture(false);
+      setNotice(getApiErrorMessage(error, 'Quotation terms could not be saved as the default.'));
     } finally {
-      setCustomerSaving(false);
+      setSavingTermsDefault(false);
     }
+  };
+
+  const openCreateCustomer = () => {
+    setCustomerModalOpen(true);
   };
 
   useEffect(() => {
     if (!isApiEnabled) return undefined;
     let active = true;
-    Promise.all([api.inventory.list(), api.customers.list(), api.quotations.list()])
-      .then(([inventoryResponse, customerResponse, quotationsResponse]) => {
+    Promise.all([api.branches.list(), api.customers.list(), api.quotations.list()])
+      .then(async ([branchResponse, customerResponse, quotationsResponse]) => {
+        const branchRecords = getApiCollection(branchResponse).filter((item) =>
+          item.is_active !== false && item.isActive !== false
+        );
+        const availableBranches = branchRecords.map((item) => item.name || item.branchName || item.branch_name).filter(Boolean);
+        setApiBranches(availableBranches);
+        const branchRecord = branchRecords.find((item) =>
+          String(item.name || item.branchName || item.branch_name || '').toLowerCase() === branch.toLowerCase()
+        );
+        if (!branchRecord) {
+          const fallbackBranch = branchRecords.find((item) =>
+            String(item.name || item.branchName || item.branch_name || '').toLowerCase() ===
+            String(user.branch || '').toLowerCase()
+          ) || branchRecords[0];
+          if (!fallbackBranch) throw new Error('No active branches are available for quotations.');
+          setBranch(fallbackBranch.name || fallbackBranch.branchName || fallbackBranch.branch_name);
+          return;
+        }
+        const inventoryResponse = await api.inventory.list({ branchId: branchRecord.id || branchRecord._id });
         if (!active) return;
         dispatch(hydrateInventory(getApiCollection(inventoryResponse).map(normalizeInventoryItem)));
         setApiCustomers(getApiCollection(customerResponse).map(normalizeApiCustomer));
@@ -232,7 +262,7 @@ export default function QuotationBuilder({ user, onSaved }) {
         if (active) setNotice(getApiErrorMessage(error, 'Quotation data could not be loaded.'));
       });
     return () => { active = false; };
-  }, [dispatch]);
+  }, [branch, dataChangeVersion, dispatch, user.branch]);
 
   const saveDraft = async () => {
     if (!customer) {
@@ -241,6 +271,18 @@ export default function QuotationBuilder({ user, onSaved }) {
     }
     if (!lines.length) {
       setNotice('Select at least one inventory item.');
+      return null;
+    }
+    if (lines.some((item) => !String(item.name || '').trim())) {
+      setNotice('Enter a product name for every quotation line.');
+      return null;
+    }
+    if (lines.some((item) => !Number.isFinite(item.quantity) || item.quantity <= 0)) {
+      setNotice('Enter a quantity greater than zero for every quotation line.');
+      return null;
+    }
+    if (lines.some((item) => item.rate === '' || !Number.isFinite(Number(item.rate)) || Number(item.rate) < 0)) {
+      setNotice('Enter a valid non-negative unit price for every quotation line.');
       return null;
     }
     const quotation = {
@@ -259,6 +301,7 @@ export default function QuotationBuilder({ user, onSaved }) {
         description: item.description,
         quantity: item.quantity,
         rate: item.rate,
+        unitRate: item.rate,
         unit: item.unit,
         total: item.lineTotal,
       })),
@@ -283,18 +326,11 @@ export default function QuotationBuilder({ user, onSaved }) {
         const assignedNumber = record?.quotation_number;
         if (!assignedNumber) throw new Error('The saved quotation did not include its quotation number.');
         setSavedQuoteNumber(assignedNumber);
+        setEmailSentCount(Number(record.email_sent_count) || 0);
         setApiQuotations((current) => [record, ...current]);
-        const emailMessage = record.emailStatus === 'sent'
-          ? ' and emailed to the customer'
-          : record.emailStatus === 'failed'
-            ? ', but the customer email could not be delivered'
-            : record.emailStatus === 'no_email'
-              ? ' (no deliverable customer email is on file)'
-              : '';
-        const message = `Quotation ${assignedNumber} saved successfully${emailMessage}.`;
+        const message = `Quotation ${assignedNumber} saved successfully.`;
         setNotice(message);
-        if (record.emailStatus === 'failed') showError(message);
-        else showSuccess(message);
+        showSuccess(message);
         onSaved?.();
         return assignedNumber;
       }
@@ -462,8 +498,11 @@ export default function QuotationBuilder({ user, onSaved }) {
         return lineTax;
       });
       lines.forEach((item, index) => {
-        const description = doc.splitTextToSize(item.description || item.name, 66).slice(0, 2);
-        const rowHeight = Math.max(10, description.length * 3.2 + 3);
+        const name = doc.splitTextToSize(item.name || item.description, 66).slice(0, 2);
+        const detail = item.name && item.description
+          ? doc.splitTextToSize(item.description, 66).slice(0, 2)
+          : [];
+        const rowHeight = Math.max(10, name.length * 3.2 + (detail.length ? detail.length * 2.8 + 1 : 0) + 3);
         if (y + rowHeight > contentBottom) {
           doc.addPage();
           y = startPage(true);
@@ -474,10 +513,16 @@ export default function QuotationBuilder({ user, onSaved }) {
         line(pageLeft, y + rowHeight, pageRight, y + rowHeight);
         const centerY = y + rowHeight / 2 + 1.2;
         write(index + 1, (columnsX[0] + columnsX[1]) / 2, centerY, 6.5, 'normal', 'center');
-        doc.setFont('helvetica', 'normal');
+        doc.setFont('helvetica', 'bold');
         doc.setFontSize(6.8);
         doc.setTextColor(...ink);
-        doc.text(description, columnsX[1] + 3, y + 5);
+        doc.text(name, columnsX[1] + 3, y + 5);
+        if (detail.length) {
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(5.8);
+          doc.setTextColor(...muted);
+          doc.text(detail, columnsX[1] + 3, y + 5 + name.length * 3.2);
+        }
         write(item.hsn_sac || item.hsn || '—', (columnsX[2] + columnsX[3]) / 2, centerY, 6.1, 'normal', 'center');
         write(item.quantity, (columnsX[3] + columnsX[4]) / 2, centerY, 6.5, 'normal', 'center');
         write(formatAmount(item.rate), columnsX[5] - 3, centerY, 6.1, 'normal', 'right');
@@ -689,15 +734,16 @@ export default function QuotationBuilder({ user, onSaved }) {
       const needsSave = !quotationSaved;
       const assignedNumber = needsSave ? await saveDraft() : quoteNumber;
       if (!assignedNumber) return;
-      if (needsSave) return;
       const response = await api.quotations.sendEmail(assignedNumber);
       const record = getApiPayload(response);
+      const sentCount = Number(record?.email_sent_count) || emailSentCount + 1;
+      setEmailSentCount(sentCount);
       setApiQuotations((current) => current.map((quotation) => (
         quotation.quotation_number === assignedNumber
-          ? { ...quotation, status: record?.status || 'SENT' }
+          ? { ...quotation, status: record?.status || 'SENT', email_sent_count: sentCount }
           : quotation
       )));
-      const message = `Quotation ${assignedNumber} sent to ${record?.email || customer.email}.`;
+      const message = `Email sent successfully ${sentCount}. Quotation ${assignedNumber} sent to ${record?.email || customer.email}.`;
       setNotice(message);
       showSuccess(message);
       onSaved?.();
@@ -734,7 +780,12 @@ export default function QuotationBuilder({ user, onSaved }) {
     if (currentIds.length !== nextIds.length || currentIds.some((id, index) => id !== nextIds[index])) {
       invalidateSavedQuotation();
     }
-    setSelected(pendingProducts);
+    setSelected(pendingProducts.map((item) => {
+      const currentItem = selected.find((selectedItem) => String(selectedItem.id) === String(item.id));
+      return currentItem
+        ? { ...item, name: currentItem.name, description: currentItem.description, rate: currentItem.rate }
+        : item;
+    }));
     setProductPickerOpen(false);
     setSearch('');
   };
@@ -768,14 +819,11 @@ export default function QuotationBuilder({ user, onSaved }) {
                   }
                   if (event.target.value !== customerId) invalidateSavedQuotation();
                   setCustomerId(event.target.value);
-                  const selectedCustomer = customers.find((entry) => String(entry.id || entry._id || entry.email) === event.target.value);
-                  if (selectedCustomer && user.role === 'super_admin' && selectedCustomer.branch &&
-                    !/^all branches$/i.test(String(selectedCustomer.branch).trim())) {
-                    setBranch(selectedCustomer.branch);
-                  }
                 }}>
                   <option value="">Choose a customer...</option>
-                  {customerOptions.map((entry) => <option key={entry.id || entry.email} value={entry.id || entry.email}>{entry.name} — {entry.company || 'Individual'}</option>)}
+                  {customerOptions.map((entry) => <option key={entry.id || entry.email} value={entry.id || entry.email}>
+                    {entry.name} — {entry.company || 'Individual'}{user.role === 'super_admin' && entry.branch ? ` · Home: ${entry.branch}` : ''}
+                  </option>)}
                   <option value="__create_customer__">+ Create customer...</option>
                 </Input>
               </FormGroup>
@@ -788,10 +836,9 @@ export default function QuotationBuilder({ user, onSaved }) {
               <FormGroup>
                 <Label>Branch</Label>
                 <Input type="select" value={branch} disabled={user.role !== 'super_admin'} onChange={(event) => {
-                  if (event.target.value !== branch) invalidateSavedQuotation();
-                  setBranch(event.target.value);
+                  changeBranch(event.target.value);
                 }}>
-                  {['KPHB', 'Nanakramguda', 'Jubilee Hills', 'Kokapet'].map((name) => <option key={name}>{name}</option>)}
+                  {(apiBranches.length ? apiBranches : ['KPHB', 'Nanakramguda', 'Jubilee Hills', 'Kokapet']).map((name) => <option key={name}>{name}</option>)}
                 </Input>
               </FormGroup>
             </Col>
@@ -833,9 +880,36 @@ export default function QuotationBuilder({ user, onSaved }) {
                   {lines.length ? lines.map((item, index) => (
                     <tr key={item.id}>
                       <td>{index + 1}</td>
-                      <td><strong>{item.name}</strong><small>{item.description || item.unit}</small></td>
-                      <td className="text-center"><Input aria-label={`Quantity for ${item.name}`} type="number" min="1" value={quantities[item.id] || 1} onChange={(event) => { invalidateSavedQuotation(); setQuantities((current) => ({ ...current, [item.id]: event.target.value })); }} /></td>
-                      <td className="text-end">{money(item.rate)}</td>
+                      <td>
+                        <Input
+                          aria-label={`Product name for ${item.name}`}
+                          value={item.name || ''}
+                          maxLength="180"
+                          onChange={(event) => {
+                            invalidateSavedQuotation();
+                            setSelected((current) => current.map((entry) =>
+                              entry.id === item.id ? { ...entry, name: event.target.value } : entry
+                            ));
+                          }}
+                        />
+                        <small>{item.description || item.unit}</small>
+                      </td>
+                      <td className="text-center"><Input aria-label={`Quantity for ${item.name}`} type="number" min="0" step="any" value={quantities[item.id] ?? 1} onChange={(event) => { invalidateSavedQuotation(); setQuantities((current) => ({ ...current, [item.id]: event.target.value })); }} /></td>
+                      <td className="text-end">
+                        <Input
+                          aria-label={`Unit price for ${item.name}`}
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={item.rate}
+                          onChange={(event) => {
+                            invalidateSavedQuotation();
+                            setSelected((current) => current.map((entry) =>
+                              entry.id === item.id ? { ...entry, rate: event.target.value } : entry
+                            ));
+                          }}
+                        />
+                      </td>
                       <td className="text-end"><strong>{money(item.lineTotal)}</strong></td>
                       <td><Button color="link" className="quote-entry-remove" aria-label={`Remove ${item.name}`} onClick={() => { invalidateSavedQuotation(); setSelected((current) => current.filter((entry) => entry.id !== item.id)); }}><FiTrash2 /></Button></td>
                     </tr>
@@ -856,10 +930,25 @@ export default function QuotationBuilder({ user, onSaved }) {
 
         <section className="quote-bottom-panel">
           <div className="quote-terms-fields">
-            <FormGroup className="mb-0"><Label>Terms &amp; Conditions</Label><Input type="textarea" rows="3" value={termsAndConditions} onChange={(event) => { invalidateSavedQuotation(); setTermsAndConditions(event.target.value); }} /></FormGroup>
+            <FormGroup className="mb-0">
+              <Label>Terms &amp; Conditions</Label>
+              <Input type="textarea" rows="3" value={termsAndConditions} disabled={savingTermsDefault} onChange={(event) => { termsEditVersion.current += 1; invalidateSavedQuotation(); setTermsAndConditions(event.target.value); setSaveTermsForFuture(false); }} />
+              <FormGroup check className="mt-2">
+                <Input
+                  id="quotation-save-terms-default"
+                  type="checkbox"
+                  checked={saveTermsForFuture}
+                  disabled={savingTermsDefault}
+                  onChange={(event) => saveQuotationTermsDefault(event.target.checked)}
+                />
+                <Label check for="quotation-save-terms-default">
+                  {savingTermsDefault ? 'Saving terms…' : 'Save these terms for future quotations'}
+                </Label>
+              </FormGroup>
+            </FormGroup>
             <div className="quote-tax-settings">
               <FormGroup><Label>Tax treatment</Label><Input type="select" value={taxMode} onChange={(event) => { invalidateSavedQuotation(); setTaxMode(event.target.value); }}>
-                <option value="CGST_SGST">Intra-state: CGST + SGST</option><option value="IGST">Inter-state: IGST</option>
+                <option value="CGST_SGST">Intra-state: CGST + SGST</option>
               </Input></FormGroup>
               <FormGroup><Label>GST rate (%)</Label><Input type="number" min="0" max="100" step="0.01" value={taxRate} onChange={(event) => { invalidateSavedQuotation(); setTaxRate(event.target.value); }} /></FormGroup>
             </div>
@@ -879,7 +968,7 @@ export default function QuotationBuilder({ user, onSaved }) {
         <footer className="quote-action-footer">
           <Button color="light" onClick={() => router.push('/quotations')}>Cancel</Button>
           <Button color="light" onClick={generatePdf} disabled={apiBusy || pdfBusy}><FiDownload />{pdfBusy ? 'Generating…' : 'Print / PDF'}</Button>
-          <Button color="light" onClick={emailQuotation} disabled={apiBusy || emailBusy || whatsappBusy || !customer?.email || !lines.length}><FiMail />{emailBusy ? 'Sending…' : 'Email customer'}</Button>
+          <Button color="light" onClick={emailQuotation} disabled={apiBusy || emailBusy || whatsappBusy || !customer?.email || !lines.length}><FiMail />{emailBusy ? 'Sending…' : emailSentCount > 0 ? `Email sent successfully ${emailSentCount}` : 'Email customer'}</Button>
           <Button color="primary" className="btn-primary-custom" onClick={saveDraft} disabled={apiBusy || quotationSaved}><FiPlus />{apiBusy ? 'Saving…' : quotationSaved ? 'Quotation saved' : 'Save as draft'}</Button>
           <Button color="success" onClick={whatsappQuotation} disabled={apiBusy || pdfBusy || emailBusy || whatsappBusy || !customer?.phone || !lines.length}><SiWhatsapp />{whatsappBusy ? 'Preparing…' : 'Share on WhatsApp'}</Button>
         </footer>
@@ -971,71 +1060,24 @@ export default function QuotationBuilder({ user, onSaved }) {
           </div>
         </ModalFooter>
       </Modal>
-      <Modal
+      <CustomerQuickCreateModal
+        key={`${customerModalOpen}-${branch}`}
         isOpen={customerModalOpen}
-        toggle={() => { if (!customerSaving) setCustomerModalOpen(false); }}
-        centered
-      >
-        <ModalHeader toggle={() => { if (!customerSaving) setCustomerModalOpen(false); }}>
-          Create customer
-        </ModalHeader>
-        <Form onSubmit={createCustomer}>
-          <ModalBody>
-            <p className="text-muted small">Create a customer profile and select it for this quotation.</p>
-            <FormGroup>
-              <Label for="quotation-customer-name">Full name <span className="required-star">*</span></Label>
-              <Input
-                id="quotation-customer-name"
-                value={customerDraft.name}
-                onChange={(event) => setCustomerDraft((current) => ({ ...current, name: event.target.value }))}
-                autoComplete="name"
-                required
-              />
-            </FormGroup>
-            <FormGroup>
-              <Label for="quotation-customer-email">Email address <span className="required-star">*</span></Label>
-              <Input
-                id="quotation-customer-email"
-                type="email"
-                value={customerDraft.email}
-                onChange={(event) => setCustomerDraft((current) => ({ ...current, email: event.target.value }))}
-                autoComplete="email"
-                required
-              />
-            </FormGroup>
-            <FormGroup>
-              <Label for="quotation-customer-phone">Phone number <span className="required-star">*</span></Label>
-              <Input
-                id="quotation-customer-phone"
-                type="tel"
-                inputMode="numeric"
-                maxLength="15"
-                value={customerDraft.phone}
-                onChange={(event) => setCustomerDraft((current) => ({ ...current, phone: event.target.value.replace(/\D/g, '').slice(0, 15) }))}
-                autoComplete="tel"
-                required
-              />
-            </FormGroup>
-            <FormGroup className="mb-0">
-              <Label for="quotation-customer-company">Company <span className="text-muted">(optional)</span></Label>
-              <Input
-                id="quotation-customer-company"
-                value={customerDraft.company}
-                onChange={(event) => setCustomerDraft((current) => ({ ...current, company: event.target.value }))}
-                autoComplete="organization"
-              />
-            </FormGroup>
-          </ModalBody>
-          <ModalFooter>
-            <Button color="light" type="button" onClick={() => setCustomerModalOpen(false)} disabled={customerSaving}>
-              Cancel
-            </Button>
-            <Button color="primary" type="submit" className="btn-primary-custom" disabled={customerSaving}>
-              {customerSaving ? 'Creating...' : 'Create and select'}
-            </Button>
-          </ModalFooter>
-        </Form>
-      </Modal>
+        onClose={() => setCustomerModalOpen(false)}
+        onCreated={(newCustomer) => {
+          invalidateSavedQuotation();
+          if (isApiEnabled) {
+            setApiCustomers((current) => [newCustomer, ...current.filter((item) => item.id !== newCustomer.id)]);
+          } else {
+            setCreatedCustomers((current) => [newCustomer, ...current]);
+          }
+          setCustomerId(String(newCustomer.id || newCustomer._id || newCustomer.email));
+          setNotice(isApiEnabled ? 'Customer created and selected for this quotation.' : 'Customer added for this quotation.');
+        }}
+        user={user}
+        branch={branch}
+        availableBranches={['KPHB', 'Nanakramguda', 'Jubilee Hills', 'Kokapet']}
+      />
     </div>
   );
 }

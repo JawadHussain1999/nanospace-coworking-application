@@ -29,6 +29,7 @@ export default function CustomerQuickCreateModal({
   user,
   branch,
   branchId,
+  availableBranches = BRANCHES,
 }) {
   const isSuperAdmin = user?.role === 'super_admin';
   const defaultBranch = branch && branch !== 'All branches'
@@ -41,8 +42,10 @@ export default function CustomerQuickCreateModal({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const branchOptions = useMemo(() => (
-    isSuperAdmin ? BRANCHES : [defaultBranch]
-  ), [defaultBranch, isSuperAdmin]);
+    isSuperAdmin
+      ? [...new Set([defaultBranch, ...availableBranches].filter(Boolean))]
+      : [defaultBranch]
+  ), [availableBranches, defaultBranch, isSuperAdmin]);
 
   const updateForm = (key, value) => {
     setForm((current) => ({ ...current, [key]: value }));
@@ -83,7 +86,7 @@ export default function CustomerQuickCreateModal({
           phone,
           companyName: form.companyName.trim(),
           branch: form.branch,
-          branchId: isSuperAdmin ? undefined : branchId,
+          branchId: branchId || undefined,
           plan: form.plan,
           advance_amount: advanceAmount,
           gstin,

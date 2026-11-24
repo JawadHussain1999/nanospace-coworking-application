@@ -11,11 +11,13 @@ import { useAuth } from '../../context/AuthContext';
 import { addUserAccount, updateUserAccount, deleteUserAccount } from '../../store/slices/userAccountsSlice';
 import { showSuccess, showError } from '../../utils/toast';
 import { api, getApiCollection, getApiErrorMessage, isApiEnabled, normalizeApiUser } from '../../services/api';
+import useDataChangeVersion from '../../hooks/useDataChangeVersion';
 
 const ROLE_OPTIONS = Object.entries(ROLE_LABELS);
 const EMPTY_ACCOUNT = { name: '', email: '', role: 'employee', branch: BRANCHES[0], status: 'Active' };
 
 export default function UserAccountsManagement({ user: propUser } = {}) {
+  const dataChangeVersion = useDataChangeVersion();
   const auth = useAuth();
   const user = propUser || auth?.user;
   const dispatch = useDispatch();
@@ -56,7 +58,7 @@ export default function UserAccountsManagement({ user: propUser } = {}) {
         if (active) setLoading(false);
       });
     return () => { active = false; };
-  }, []);
+  }, [dataChangeVersion]);
 
   const openAdd = () => {
     setEditingEmail(null);

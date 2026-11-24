@@ -6,6 +6,7 @@ import DataTable from '../shared/DataTable';
 import { addInventoryItem, hydrateInventory, updateInventoryItem } from '../../store/slices/inventorySlice';
 import { showSuccess, showError } from '../../utils/toast';
 import { api, getApiCollection, getApiErrorMessage, isApiEnabled, normalizeInventoryItem } from '../../services/api';
+import useDataChangeVersion from '../../hooks/useDataChangeVersion';
 
 const emptyItem = { name: '', description: '', rate: '', unit: 'month', type: 'Service', status: 'Active' };
 const money = (rate) => new Intl.NumberFormat('en-IN', {
@@ -25,9 +26,12 @@ const normalizeInventoryCollection = (response) => {
 };
 
 export default function InventoryManagement({ user }) {
+  const dataChangeVersion = useDataChangeVersion();
   const dispatch = useDispatch();
   const items = useSelector((state) => state.inventory);
   const canManage = user.role === 'super_admin';
+  const [branches, setBranches] = useState([]);
+  const [selectedBranchId, setSelectedBranchId] = useState(user.branchId || user.branch_id || '');
   const [query, setQuery] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -39,8 +43,51 @@ export default function InventoryManagement({ user }) {
   useEffect(() => {
     if (!isApiEnabled) return undefined;
     let active = true;
+    api.branches.list()
+      .then((result) => {
+        if (!active) return;
+        const branchRows = getApiCollection(result);
+        const availableBranches = canManage
+          ? branchRows
+          : branchRows.filter((branch) =>
+            String(branch.id) === String(user.branchId || user.branch_id) ||
+            String(branch.name || '').toLowerCase() === String(user.branch || '').toLowerCase()
+          );
+        setBranches(availableBranches);
+        setSelectedBranchId((current) => {
+          if (availableBranches.some((branch) => String(branch.id) === String(current))) return current;
+          const userBranch = availableBranches.find((branch) =>
+            String(branch.name || '').toLowerCase() === String(user.branch || '').toLowerCase()
+          );
+          return String(userBranch?.id || availableBranches[0]?.id || '');
+        });
+      })
+      .catch((error) => {
+        console.error('Could not load inventory branches:', error);
+        if (active) {
+          setNotice(getApiErrorMessage(error, 'Inventory branches could not be loaded.'));
+          setLoading(false);
+        }
+      });
+    return () => { active = false; };
+  }, [canManage, user.branch, user.branchId, user.branch_id]);
+
+  useEffect(() => {
+    if (!isApiEnabled) return undefined;
+    if (isApiEnabled && !selectedBranchId) {
+      dispatch(hydrateInventory([]));
+      let active = true;
+      Promise.resolve().then(() => {
+        if (active) setLoading(false);
+      });
+      return () => { active = false; };
+    }
+    let active = true;
+    Promise.resolve().then(() => {
+      if (active) setLoading(true);
+    });
     dispatch(hydrateInventory([]));
-    api.inventory.list()
+    api.inventory.list({ branchId: selectedBranchId })
       .then((result) => {
         const { items: normalizedItems, skipped } = normalizeInventoryCollection(result);
         if (active) {
@@ -56,13 +103,17 @@ export default function InventoryManagement({ user }) {
         if (active) setLoading(false);
       });
     return () => { active = false; };
-  }, [dispatch]);
+  }, [dataChangeVersion, dispatch, selectedBranchId]);
 
   const filteredItems = useMemo(() => items.filter((item) =>
     `${item.name} ${item.description} ${item.id} ${item.unit}`.toLowerCase().includes(query.toLowerCase())
   ), [items, query]);
 
   const openAddModal = () => {
+    if (!selectedBranchId) {
+      setNotice('Select a branch before adding inventory.');
+      return;
+    }
     setEditingId(null);
     setForm(emptyItem);
     setModalOpen(true);
@@ -82,13 +133,21 @@ export default function InventoryManagement({ user }) {
       return;
     }
 
-    const item = { ...form, ...(editingId ? { id: editingId } : {}), name: form.name.trim(), rate };
+    const item = {
+      ...form,
+      branchId: selectedBranchId,
+      productType: form.type,
+      isActive: form.status === 'Active',
+      ...(editingId ? { id: editingId } : {}),
+      name: form.name.trim(),
+      rate,
+    };
     if (isApiEnabled) {
       setBusy(true);
       try {
         if (editingId) await api.inventory.update(editingId, item);
         else await api.inventory.create(item);
-        const refreshed = await api.inventory.list();
+        const refreshed = await api.inventory.list({ branchId: selectedBranchId });
         const { items: normalizedItems, skipped } = normalizeInventoryCollection(refreshed);
         dispatch(hydrateInventory(normalizedItems));
         setNotice(skipped
@@ -155,11 +214,26 @@ export default function InventoryManagement({ user }) {
         <div>
           <div className="eyebrow">NANOSPACE / WORKSPACE</div>
           <h2>Inventory</h2>
-          <p>{canManage ? 'Manage workspace offerings and shared rates from one place.' : 'View the shared workspace offerings and rates available for your branch.'}</p>
+        <p>{canManage ? 'Manage inventory and pricing separately for each branch.' : 'View inventory and pricing configured for your branch.'}</p>
         </div>
-          {canManage && <Button color="primary" className="btn-primary-custom" onClick={openAddModal}>
+      <div className="heading-actions inventory-heading-actions">
+        {canManage && (
+          <Input
+            type="select"
+            value={selectedBranchId}
+            onChange={(event) => setSelectedBranchId(event.target.value)}
+            disabled={modalOpen || busy}
+            aria-label="Select inventory branch"
+            style={{ maxWidth: 240 }}
+          >
+            <option value="">Select branch</option>
+            {branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
+          </Input>
+        )}
+        {canManage && <Button color="primary" className="btn-primary-custom inventory-add-button" onClick={openAddModal} disabled={!selectedBranchId}>
           <FiPlus className="me-2" />Add inventory item
-          </Button>}
+        </Button>}
+      </div>
       </div>
 
       {notice && <Alert color={notice.toLowerCase().includes('could not') ? 'danger' : notice.toLowerCase().includes('skipped') ? 'warning' : 'success'} toggle={() => setNotice('')}>{notice}</Alert>}
@@ -168,7 +242,7 @@ export default function InventoryManagement({ user }) {
         <div className="panel-toolbar inventory-toolbar">
           <div>
             <h3>Inventory catalogue</h3>
-            <p>{items.length} items</p>
+            <p>{items.length} items{branches.find((branch) => String(branch.id) === String(selectedBranchId)) ? ` · ${branches.find((branch) => String(branch.id) === String(selectedBranchId)).name}` : ''}</p>
           </div>
           <div className="table-search">
             <FiSearch size={16} />
@@ -204,7 +278,9 @@ export default function InventoryManagement({ user }) {
                 <span>{editingId ? 'Edit inventory item' : 'Add inventory item'}</span>
                 {!editingId && <span className="customer-create-new-badge">NEW</span>}
               </div>
-              <small>Manage an item in the shared inventory catalogue.</small>
+              <small>
+                Manage this item and its price for {branches.find((branch) => String(branch.id) === String(selectedBranchId))?.name || 'the selected branch'}.
+              </small>
             </div>
           </div>
         </ModalHeader>

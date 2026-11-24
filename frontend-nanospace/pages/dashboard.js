@@ -41,6 +41,7 @@ import { api, getApiCollection, getApiErrorMessage, getApiPayload, isApiEnabled 
 import { formatShortBookingId } from "../services/apiRecords";
 import { getKycDocuments } from "../services/kycDocuments";
 import { showSuccess, showError } from "../utils/toast";
+import useDataChangeVersion from "../hooks/useDataChangeVersion";
 
 function toIsoDateString(val) {
   if (!val) return "";
@@ -131,6 +132,7 @@ export function LiveClockWidget({ className = "" }) {
 }
 
 export default function DashboardPage() {
+  const dataChangeVersion = useDataChangeVersion();
   const { user, ready } = useAuth();
   const router = useRouter();
   const [selectedBranch, setSelectedBranch] = useState("All branches");
@@ -156,7 +158,7 @@ export default function DashboardPage() {
         console.warn("Could not load API dashboard summary, using fallback metrics:", error.message);
       });
     return () => { active = false; };
-  }, [ready, selectedBranch, user]);
+  }, [dataChangeVersion, ready, selectedBranch, user]);
 
   useEffect(() => {
     if (ready && !user) router.replace("/");
@@ -480,15 +482,21 @@ function formatCurrency(amount) {
 
 function CustomerKycStatus({ documents, loading, error, onOpenDocuments }) {
   if (loading) {
-    return <Alert color="info" className="mt-3 mb-0">Checking your KYC status...</Alert>;
+    return (
+      <div className="customer-kyc-inline customer-kyc-inline-info" role="status">
+        <Spinner size="sm" />
+        <span><strong>KYC status</strong><small>Checking your documents...</small></span>
+      </div>
+    );
   }
 
   if (error) {
     return (
-      <Alert color="danger" className="mt-3 mb-0 d-flex justify-content-between align-items-center gap-3 flex-wrap">
-        <span>{error}</span>
+      <div className="customer-kyc-inline customer-kyc-inline-danger" role="status">
+        <FiAlertCircle />
+        <span><strong>KYC status unavailable</strong><small>{error}</small></span>
         <Button color="light" size="sm" onClick={onOpenDocuments}>View documents</Button>
-      </Alert>
+      </div>
     );
   }
 
@@ -505,25 +513,22 @@ function CustomerKycStatus({ documents, loading, error, onOpenDocuments }) {
         : 'Upload your documents to complete account verification.';
   const buttonText = hasRejection || !statuses.length ? 'Upload documents' : 'View documents';
 
+  const tone = isApproved ? 'success' : 'danger';
   return (
-    <Alert
-      color={isApproved ? 'success' : 'danger'}
-      className="mt-3 mb-0 d-flex justify-content-between align-items-center gap-3 flex-wrap"
-    >
-      <div>
-        <strong className="d-block">{title}</strong>
-        <span>{message}</span>
-      </div>
+    <div className={`customer-kyc-inline customer-kyc-inline-${tone}`} role="status">
+      {isApproved ? <FiShield /> : <FiAlertCircle />}
+      <span><strong>{title}</strong><small>{message}</small></span>
       {!isApproved && (
         <Button color="light" size="sm" onClick={onOpenDocuments}>
           {buttonText} <FiArrowRight className="ms-1" />
         </Button>
       )}
-    </Alert>
+    </div>
   );
 }
 
 function PersonalDashboard({ user, isCustomer, isReception }) {
+  const dataChangeVersion = useDataChangeVersion();
   const router = useRouter();
   const dispatch = useDispatch();
   const { updateProfile } = useAuth();
@@ -571,7 +576,7 @@ function PersonalDashboard({ user, isCustomer, isReception }) {
       })
       .finally(() => { if (active) setApiPersonalLoading(false); });
     return () => { active = false; };
-  }, [isCustomer, user]);
+  }, [dataChangeVersion, isCustomer, user]);
 
   useEffect(() => {
     if (!isCustomer) return undefined;
@@ -596,7 +601,7 @@ function PersonalDashboard({ user, isCustomer, isReception }) {
     };
     loadKycDocuments();
     return () => { active = false; };
-  }, [isCustomer, user.customerId, user.email, user.id]);
+  }, [dataChangeVersion, isCustomer, user.customerId, user.email, user.id]);
 
   useEffect(() => {
     if (!isApiEnabled || !isCustomer || !user.customerId) return undefined;
@@ -835,17 +840,27 @@ function PersonalDashboard({ user, isCustomer, isReception }) {
   return (
     <>
       <div className="page-heading-row">
-        <div>
-          <div className="eyebrow">MY NANOSPACE</div>
-          <h2>
-            {isCustomer ? "Welcome back" : "Your workday"},{" "}
-            {user.name.split(" ")[0]} <span className="wave">✦</span>
-          </h2>
-          <p>
-            {isCustomer
-              ? "Manage your workspace, bookings, documents and payments."
-              : "Here is your personal workspace overview."}
-          </p>
+        <div className={isCustomer ? "customer-dashboard-heading-copy" : undefined}>
+          <div>
+            <div className="eyebrow">MY NANOSPACE</div>
+            <h2>
+              {isCustomer ? "Welcome back" : "Your workday"},{" "}
+              {user.name.split(" ")[0]} <span className="wave">✦</span>
+            </h2>
+            <p>
+              {isCustomer
+                ? "Manage your workspace, bookings, documents and payments."
+                : "Here is your personal workspace overview."}
+            </p>
+          </div>
+          {isCustomer && (
+            <CustomerKycStatus
+              documents={kycDocuments}
+              loading={kycLoading}
+              error={kycError}
+              onOpenDocuments={() => router.push('/documents')}
+            />
+          )}
         </div>
         <div className="heading-actions d-flex align-items-center gap-2 flex-wrap">
           {isCustomer && (
@@ -909,12 +924,6 @@ function PersonalDashboard({ user, isCustomer, isReception }) {
                     </div>
                   ))}
                 </div>
-                <CustomerKycStatus
-                  documents={kycDocuments}
-                  loading={kycLoading}
-                  error={kycError}
-                  onOpenDocuments={() => router.push('/documents')}
-                />
               </CardBody>
             </Card>
           </Col>

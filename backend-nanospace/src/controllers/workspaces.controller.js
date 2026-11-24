@@ -4,11 +4,14 @@ const ah=require('../utils/asyncHandler');
 const {allowRoles}=require('../middleware/auth');
 
 async function resolveBranchId(req, requestedBranch) {
-  const branch = req.user.role === 'SUPER_ADMIN' ? requestedBranch : req.user.branch_id;
+  const branch = ['SUPER_ADMIN', 'CUSTOMER'].includes(req.user.role)
+    ? (requestedBranch || req.user.branch_id)
+    : req.user.branch_id;
   if (!branch) return null;
-  if (/^[0-9a-f]{8}-/i.test(branch)) return branch;
   const result = await pool.query(
-    'SELECT id FROM branches WHERE name ILIKE $1 OR code ILIKE $1 LIMIT 1',
+    `SELECT id FROM branches
+     WHERE is_active=TRUE AND (id::text=$1 OR name ILIKE $1 OR code ILIKE $1)
+     LIMIT 1`,
     [branch]
   );
   return result.rows[0]?.id || null;
@@ -90,12 +93,25 @@ async function syncBookableLayoutWorkspaces(client, branchId, floor, objects) {
 
 router.get('/', ah(async (req, res) => {
   const { branchId, floor, branch: queryBranch } = req.query;
-  let targetBranch = req.user.role === 'SUPER_ADMIN' ? (branchId || queryBranch) : req.user.branch_id;
-  if (targetBranch && !/^[0-9a-f]{8}-/i.test(targetBranch) && String(targetBranch).toLowerCase() !== 'all branches') {
-    const bRes = await pool.query('SELECT id FROM branches WHERE name ILIKE $1 OR code ILIKE $1 LIMIT 1', [targetBranch]);
-    if (bRes.rowCount) targetBranch = bRes.rows[0].id;
+  const requestedBranch = branchId || queryBranch;
+  let targetBranch = ['SUPER_ADMIN', 'CUSTOMER'].includes(req.user.role)
+    ? (requestedBranch || req.user.branch_id)
+    : req.user.branch_id;
+  if (String(targetBranch || '').toLowerCase() === 'all branches' && req.user.role !== 'SUPER_ADMIN') {
+    return res.status(403).json({ error: 'You cannot access every branch workspace.' });
   }
-  if (req.user.role !== 'SUPER_ADMIN' && targetBranch && targetBranch !== req.user.branch_id) {
+  if (targetBranch && String(targetBranch).toLowerCase() !== 'all branches') {
+    const bRes = await pool.query(
+      `SELECT id FROM branches
+       WHERE is_active=TRUE AND (id::text=$1 OR name ILIKE $1 OR code ILIKE $1)
+       LIMIT 1`,
+      [targetBranch]
+    );
+    if (!bRes.rowCount) return res.status(404).json({ error: 'The selected branch is not active.' });
+    targetBranch = bRes.rows[0].id;
+  }
+  if (req.user.role !== 'SUPER_ADMIN' && req.user.role !== 'CUSTOMER' &&
+      targetBranch && targetBranch !== req.user.branch_id) {
     return res.status(403).json({ error: 'Cannot access another branch.' });
   }
 
@@ -125,7 +141,8 @@ router.get('/', ah(async (req, res) => {
                       END), 0)::int AS booked_seats
                FROM bookings bk
                JOIN workspaces booked_workspace ON booked_workspace.id = bk.workspace_id
-               LEFT JOIN inventory_items inventory ON inventory.id = bk.inventory_item_id
+               LEFT JOIN branch_inventory_items inventory
+                 ON inventory.inventory_item_id = bk.inventory_item_id AND inventory.branch_id = bk.branch_id
                WHERE bk.workspace_id = w.id
                  AND bk.status IN ('CONFIRMED', 'REQUESTED')
                  AND bk.starts_at < CURRENT_DATE + INTERVAL '1 day'

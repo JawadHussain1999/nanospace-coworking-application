@@ -4,6 +4,7 @@ import { FiPlus } from 'react-icons/fi';
 import { api, getApiCollection, getApiErrorMessage } from '../../services/api';
 import { showError, showSuccess } from '../../utils/toast';
 import CustomerQuickCreateModal from '../customers/CustomerQuickCreateModal';
+import useDataChangeVersion from '../../hooks/useDataChangeVersion';
 
 const emptyForm = {
   branchId: '',
@@ -28,6 +29,7 @@ const getPlanSeatCount = (plan) => {
 };
 
 export default function ExistingBookingModal({ isOpen, onClose, onSaved, user, selectedBranch }) {
+  const dataChangeVersion = useDataChangeVersion();
   const [branches, setBranches] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [workspaces, setWorkspaces] = useState([]);
@@ -48,8 +50,7 @@ export default function ExistingBookingModal({ isOpen, onClose, onSaved, user, s
       api.branches.list(),
       api.customers.list(),
       api.workspaces.list(),
-      api.inventory.list(),
-    ]).then(([branchResponse, customerResponse, workspaceResponse, inventoryResponse]) => {
+    ]).then(async ([branchResponse, customerResponse, workspaceResponse]) => {
       if (!active) return;
       const branchRows = getApiCollection(branchResponse);
       const availableBranches = isSuperAdmin
@@ -59,10 +60,10 @@ export default function ExistingBookingModal({ isOpen, onClose, onSaved, user, s
       const firstBranch = availableBranches.find((item) =>
         String(item.name || '').toLowerCase() === String(selectedBranch || '').toLowerCase()
       ) || availableBranches[0];
+      if (!active) return;
       setBranches(availableBranches);
       setCustomers(getApiCollection(customerResponse));
       setWorkspaces(getApiCollection(workspaceResponse));
-      setInventory(getApiCollection(inventoryResponse));
       setForm((current) => ({ ...current, branchId: asId(firstBranch) }));
       if (!availableBranches.length) setLoadError('No branch is available for recording a booking.');
     }).catch((error) => {
@@ -73,7 +74,27 @@ export default function ExistingBookingModal({ isOpen, onClose, onSaved, user, s
     });
 
     return () => { active = false; };
-  }, [isSuperAdmin, selectedBranch, user?.branch, user?.branchId, user?.branch_id]);
+  }, [dataChangeVersion, isSuperAdmin, selectedBranch, user?.branch, user?.branchId, user?.branch_id]);
+
+  useEffect(() => {
+    if (!form.branchId) {
+      return undefined;
+    }
+    let active = true;
+    Promise.resolve()
+      .then(() => {
+        if (active) setInventory([]);
+        return api.inventory.list({ branchId: form.branchId });
+      })
+      .then((response) => {
+        if (active) setInventory(getApiCollection(response));
+      })
+      .catch((error) => {
+        console.error('Could not load branch inventory for existing booking:', error);
+        if (active) setLoadError(getApiErrorMessage(error, 'Branch inventory could not be loaded.'));
+      });
+    return () => { active = false; };
+  }, [form.branchId]);
 
   const branch = branches.find((item) => asId(item) === form.branchId);
   const branchCustomers = useMemo(() => customers.filter((customer) =>
@@ -248,8 +269,8 @@ export default function ExistingBookingModal({ isOpen, onClose, onSaved, user, s
                     })}
                   </Input>
                   {canCreateCustomers && (
-                    <Button type="button" color="link" size="sm" className="p-0 mt-1" onClick={() => setCustomerQuickCreateOpen(true)}>
-                      <FiPlus className="me-1" />Add customer
+                    <Button type="button" size="sm" className="customer-quick-add-button" onClick={() => setCustomerQuickCreateOpen(true)}>
+                      <FiPlus className="customer-quick-add-button-icon" />Add customer
                     </Button>
                   )}
                   {errors.customerId && <FormFeedback>{errors.customerId}</FormFeedback>}

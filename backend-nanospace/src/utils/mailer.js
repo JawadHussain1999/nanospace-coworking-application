@@ -609,6 +609,97 @@ async function sendQuotationEmail({ email, customerName, quotationNumber, quotat
   });
 }
 
+async function sendAgreementInvitationEmail({
+  email,
+  customerName,
+  agreementNumber,
+  branchName,
+  workspaceName,
+  serviceDescription,
+  startDate,
+  endDate,
+  contractValue,
+  depositAmount,
+  signingUrl,
+  expiresAt,
+  pdf,
+}) {
+  const transport = getTransporter();
+  if (transport.isMock) {
+    throw new Error('SMTP is not configured. Set SMTP_USER and SMTP_PASS to send agreement invitations.');
+  }
+
+  const user = (process.env.SMTP_USER || '').trim();
+  const fromAddress = process.env.EMAIL_FROM || `"NanoSpace Co-Working" <${user}>`;
+  const safe = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  }[character]));
+  const formatMoney = (value) => `INR ${Number(value || 0).toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+  const filename = `${String(agreementNumber).replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
+
+  return transport.sendMail({
+    from: fromAddress,
+    to: email,
+    subject: `Review and sign NanoSpace agreement ${agreementNumber}`,
+    text: [
+      `Hello ${customerName || 'NanoSpace Customer'},`,
+      '',
+      `Your NanoSpace agreement ${agreementNumber} is ready for review.`,
+      `Branch: ${branchName}`,
+      ...(workspaceName ? [`Workspace: ${workspaceName}`] : []),
+      ...(serviceDescription ? [`Service / plan: ${serviceDescription}`] : []),
+      `Start date: ${startDate}`,
+      `End date: ${endDate || 'Ongoing'}`,
+      `Contract value: ${formatMoney(contractValue)}`,
+      `Security deposit: ${formatMoney(depositAmount)}`,
+      '',
+      `Review and sign securely: ${signingUrl}`,
+      `This signing link expires on ${expiresAt}.`,
+      '',
+      'Regards,',
+      branchName,
+    ].join('\n'),
+    html: `
+      <div style="font-family:Arial,sans-serif;max-width:620px;margin:24px auto;color:#1c2b3d">
+        <div style="padding:24px;background:#18304e;color:#fff;border-radius:12px 12px 0 0">
+          <div style="font-size:12px;letter-spacing:1px">NANOSPACE CO-WORKING</div>
+          <h1 style="font-size:22px;margin:12px 0 0">Agreement ready for your review</h1>
+        </div>
+        <div style="padding:24px;border:1px solid #d7e0eb;border-top:0;border-radius:0 0 12px 12px">
+          <p>Hello ${safe(customerName || 'NanoSpace Customer')},</p>
+          <p>Please review the attached agreement, upload the requested supporting documents, and confirm your acceptance using your secure link.</p>
+          <table style="width:100%;border-collapse:collapse;background:#f4f7fb">
+            <tr><td style="padding:10px">Agreement</td><td style="padding:10px;text-align:right"><strong>${safe(agreementNumber)}</strong></td></tr>
+            <tr><td style="padding:10px">Branch</td><td style="padding:10px;text-align:right">${safe(branchName)}</td></tr>
+            ${workspaceName ? `<tr><td style="padding:10px">Workspace</td><td style="padding:10px;text-align:right">${safe(workspaceName)}</td></tr>` : ''}
+            ${serviceDescription ? `<tr><td style="padding:10px">Service / plan</td><td style="padding:10px;text-align:right">${safe(serviceDescription)}</td></tr>` : ''}
+            <tr><td style="padding:10px">Term</td><td style="padding:10px;text-align:right">${safe(startDate)} — ${safe(endDate || 'Ongoing')}</td></tr>
+            <tr><td style="padding:10px">Contract value</td><td style="padding:10px;text-align:right">${safe(formatMoney(contractValue))}</td></tr>
+            <tr><td style="padding:10px">Security deposit</td><td style="padding:10px;text-align:right">${safe(formatMoney(depositAmount))}</td></tr>
+          </table>
+          <p style="margin:24px 0;text-align:center">
+            <a href="${safe(signingUrl)}" style="display:inline-block;padding:13px 22px;border-radius:8px;background:#1c748e;color:#fff;text-decoration:none;font-weight:bold">Review and sign agreement</a>
+          </p>
+          <p style="font-size:13px;color:#64748b">The secure link expires ${safe(expiresAt)}. If you did not expect this agreement, contact your NanoSpace branch before signing.</p>
+          <p>Regards,<br><strong>${safe(branchName)}</strong></p>
+        </div>
+      </div>
+    `,
+    attachments: [{
+      filename,
+      content: pdf,
+      contentType: 'application/pdf',
+    }],
+  });
+}
+
 async function sendInvoiceEmail({ email, customerName, invoiceNumber, invoiceDate, dueDate, branchName, branchAddress, total, pdf }) {
   const transport = getTransporter();
   if (transport.isMock) {
@@ -685,5 +776,6 @@ module.exports = {
   sendCustomerBookingEmail,
   sendCustomerPaymentEmail,
   sendQuotationEmail,
+  sendAgreementInvitationEmail,
   sendInvoiceEmail,
 };

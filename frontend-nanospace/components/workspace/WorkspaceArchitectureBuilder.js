@@ -1145,8 +1145,8 @@ export default function WorkspaceArchitectureBuilder({
               ))}
             </Input>
             {canCreateCustomers && (
-              <Button type="button" color="link" size="sm" className="p-0 mt-1" onClick={() => setCustomerQuickCreateOpen(true)}>
-                <FiPlus className="me-1" />Add customer
+              <Button type="button" size="sm" className="customer-quick-add-button" onClick={() => setCustomerQuickCreateOpen(true)}>
+                <FiPlus className="customer-quick-add-button-icon" />Add customer
               </Button>
             )}
           </FormGroup>

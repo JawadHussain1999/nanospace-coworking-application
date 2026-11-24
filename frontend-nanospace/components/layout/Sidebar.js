@@ -15,6 +15,7 @@ import {
   FiLayers,
   FiCommand,
   FiZap,
+  FiCompass,
 } from "react-icons/fi";
 import { getMenuForRole } from "../../utils/permissions";
 import { formatBranchName } from "../../services/api";
@@ -29,6 +30,7 @@ const icons = {
   finance: FiCreditCard,
   reports: FiBarChart2,
   settings: FiSettings,
+  services: FiCompass,
 };
 
 export default function Sidebar({ user, open, onClose }) {

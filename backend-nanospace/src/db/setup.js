@@ -2,11 +2,17 @@ require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
 const pool = require('./pool');
+const ensureBranchInventorySchema = require('./ensureBranchInventorySchema');
+const ensureAgreementItemsSchema = require('./ensureAgreementItemsSchema');
+const ensureOtherServiceContactUnlocksSchema = require('./ensureOtherServiceContactUnlocksSchema');
 
 (async () => {
   try {
     const sql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
     await pool.query(sql);
+    await ensureBranchInventorySchema(pool);
+    await ensureAgreementItemsSchema(pool);
+    await ensureOtherServiceContactUnlocksSchema(pool);
     console.log('Database schema created/verified successfully.');
   } catch (err) {
     console.error('Database setup failed:', err.message);

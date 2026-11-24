@@ -3,6 +3,7 @@ import dynamic from 'next/dynamic';
 import { FiCalendar, FiCopy, FiGrid, FiLayers, FiMaximize2, FiMinimize2, FiMinus, FiMonitor, FiPlus, FiRotateCcw, FiRotateCw, FiSearch, FiTrash2 } from 'react-icons/fi';
 import { branchFloors } from '../../data/inventory';
 import { api, getApiErrorMessage, getApiPayload, isApiEnabled } from '../../services/api';
+import useDataChangeVersion from '../../hooks/useDataChangeVersion';
 
 const KonvaFloorCanvas = dynamic(() => import('./KonvaFloorCanvas'), {
   ssr: false,
@@ -70,6 +71,7 @@ export default function WorkspaceFloorMap({
   layoutOverrides = {},
   onLayoutChange,
 }) {
+  const dataChangeVersion = useDataChangeVersion();
   const [branch, setBranch] = useState(initialBranch);
   const [floor, setFloor] = useState('Ground Floor');
   const [statusFilter, setStatusFilter] = useState('All');
@@ -175,7 +177,7 @@ export default function WorkspaceFloorMap({
   const availabilityContext = `${branch}|${activeDate}`;
 
   useEffect(() => {
-    if (!isApiEnabled) {
+    if (!isApiEnabled || layoutObjectsDirty) {
       return undefined;
     }
 
@@ -198,7 +200,7 @@ export default function WorkspaceFloorMap({
         setLayoutLoadError(getApiErrorMessage(error, 'Could not load custom floor objects.'));
       });
     return () => { active = false; };
-  }, [branch, floor]);
+  }, [branch, dataChangeVersion, floor, layoutObjectsDirty]);
 
   useEffect(() => {
     if (!layoutEditable && layoutObjectsDirty) {
@@ -231,7 +233,7 @@ export default function WorkspaceFloorMap({
         }
       });
     return () => { active = false; };
-  }, [activeDate, availabilityContext, branch, bookingMode]);
+  }, [activeDate, availabilityContext, branch, bookingMode, dataChangeVersion]);
 
   const matchingCurrentAvailability = currentAvailability?.context === availabilityContext
     ? currentAvailability

@@ -73,7 +73,8 @@ router.get('/calendar', ah(async (req, res) => {
              FROM bookings b
              JOIN workspaces w ON w.id = b.workspace_id
              JOIN customers c ON c.id = b.customer_id
-             LEFT JOIN inventory_items ii ON ii.id = b.inventory_item_id
+             LEFT JOIN branch_inventory_items ii
+               ON ii.inventory_item_id = b.inventory_item_id AND ii.branch_id = b.branch_id
              LEFT JOIN branches b2 ON b2.id = b.branch_id
              WHERE 1=1`;
 
@@ -123,14 +124,25 @@ router.get('/calendar', ah(async (req, res) => {
 router.get('/availability', ah(async (req, res) => {
   const { branch, date, workspaceId, startsAt, endsAt } = req.query;
   const u = req.user;
-  let branchId = u.role === 'SUPER_ADMIN' ? null : u.branch_id;
-  if (branch) {
-    const bRes = await pool.query('SELECT id FROM branches WHERE name ILIKE $1 OR code ILIKE $1 LIMIT 1', [branch]);
-    if (bRes.rowCount) branchId = bRes.rows[0].id;
+  const requestedBranch = branch || u.branch_id;
+  let branchId;
+  if (requestedBranch) {
+    const bRes = await pool.query(
+      `SELECT id FROM branches
+       WHERE is_active=TRUE AND (id::text=$1 OR name ILIKE $1 OR code ILIKE $1)
+       LIMIT 1`,
+      [requestedBranch]
+    );
+    if (!bRes.rowCount) return res.status(400).json({ error: 'Select an active branch to check availability.' });
+    branchId = bRes.rows[0].id;
   }
-  if (!branchId) {
-    const bRes = await pool.query('SELECT id FROM branches LIMIT 1');
+  if (!branchId && u.role === 'SUPER_ADMIN') {
+    const bRes = await pool.query('SELECT id FROM branches WHERE is_active=TRUE ORDER BY name LIMIT 1');
     branchId = bRes.rows[0]?.id;
+  }
+  if (!branchId) return res.status(400).json({ error: 'An active branch is required to check availability.' });
+  if (!['SUPER_ADMIN', 'CUSTOMER'].includes(u.role) && branchId !== u.branch_id) {
+    return res.status(403).json({ error: 'You cannot check availability for another branch.' });
   }
 
   const queryDate = date || new Date().toISOString().slice(0, 10);
@@ -163,7 +175,8 @@ router.get('/availability', ah(async (req, res) => {
             END), 0)::int AS booked_seats
      FROM bookings
      JOIN workspaces workspace ON workspace.id = bookings.workspace_id
-     LEFT JOIN inventory_items inventory ON inventory.id = bookings.inventory_item_id
+     LEFT JOIN branch_inventory_items inventory
+       ON inventory.inventory_item_id = bookings.inventory_item_id AND inventory.branch_id = bookings.branch_id
      WHERE bookings.branch_id = $1 AND bookings.status IN ('CONFIRMED', 'REQUESTED')
        AND ${bookingWindowCondition}
      GROUP BY bookings.workspace_id`,
@@ -237,7 +250,8 @@ router.get('/', ah(async (req, res) => {
              FROM bookings b
              JOIN workspaces w ON w.id = b.workspace_id
              JOIN customers c ON c.id = b.customer_id
-             LEFT JOIN inventory_items ii ON ii.id = b.inventory_item_id
+             LEFT JOIN branch_inventory_items ii
+               ON ii.inventory_item_id = b.inventory_item_id AND ii.branch_id = b.branch_id
              LEFT JOIN branches b2 ON b2.id = b.branch_id
              WHERE 1=1`;
 
@@ -299,19 +313,26 @@ router.post('/', allowRoles('SUPER_ADMIN', 'BRANCH_ADMIN', 'RECEPTION_ADMIN', 'C
   if (!Number.isInteger(requestedSeatCount) || requestedSeatCount < 1) {
     return res.status(400).json({ error: 'Seat count must be a positive whole number.' });
   }
-  let branch = branchId;
-  if (!branch && req.body.branch) {
-    const bRes = await pool.query('SELECT id FROM branches WHERE name ILIKE $1 OR code ILIKE $1 LIMIT 1', [req.body.branch]);
-    if (bRes.rowCount) branch = bRes.rows[0].id;
+  const requestedBranch = branchId || req.body.branch || u.branch_id;
+  let branch;
+  if (requestedBranch) {
+    const branchResult = await pool.query(
+      `SELECT id FROM branches
+       WHERE is_active=TRUE AND (id::text=$1 OR name ILIKE $1 OR code ILIKE $1)
+       LIMIT 1`,
+      [requestedBranch]
+    );
+    if (!branchResult.rowCount) {
+      return res.status(400).json({ error: 'Select an active branch for this booking.' });
+    }
+    branch = branchResult.rows[0].id;
   }
-  if (!branch) {
-    branch = u.role === 'SUPER_ADMIN' ? null : u.branch_id;
+  if (!branch && u.role === 'SUPER_ADMIN') {
+    const branchResult = await pool.query('SELECT id FROM branches WHERE is_active=TRUE ORDER BY name LIMIT 1');
+    branch = branchResult.rows[0]?.id;
   }
-  if (!branch) {
-    const bRes = await pool.query('SELECT id FROM branches LIMIT 1');
-    branch = bRes.rows[0]?.id;
-  }
-  if (u.role !== 'SUPER_ADMIN' && u.role !== 'CUSTOMER' && branch !== u.branch_id) {
+  if (!branch) return res.status(400).json({ error: 'An active branch is required for this booking.' });
+  if (!['SUPER_ADMIN', 'CUSTOMER'].includes(u.role) && branch !== u.branch_id) {
     return res.status(403).json({ error: 'You cannot create a booking for another branch.' });
   }
   let wsId = workspaceId;
@@ -381,11 +402,16 @@ router.post('/', allowRoles('SUPER_ADMIN', 'BRANCH_ADMIN', 'RECEPTION_ADMIN', 'C
 
     // Locking the workspace row above serializes capacity checks for simultaneous bookings.
     const bookingPlan = await client.query(
-      `SELECT CONCAT(name, ' ', description) AS plan_description
-       FROM inventory_items
-       WHERE id = $1 AND is_active = TRUE`,
-      [inventoryItemId || ws.rows[0].inventory_item_id]
+      `SELECT CONCAT(branch_item.name, ' ', branch_item.description) AS plan_description
+       FROM branch_inventory_items branch_item
+       WHERE branch_item.inventory_item_id = $1 AND branch_item.branch_id = $2
+         AND branch_item.is_active = TRUE AND branch_item.sellable = TRUE`,
+      [inventoryItemId || ws.rows[0].inventory_item_id, branch]
     );
+    if (!bookingPlan.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'The selected workspace has no active inventory plan for this branch.' });
+    }
     const seatsToReserve = getReservedSeatCount(
       ws.rows[0].workspace_type,
       ws.rows[0].capacity,
@@ -403,7 +429,9 @@ router.post('/', allowRoles('SUPER_ADMIN', 'BRANCH_ADMIN', 'RECEPTION_ADMIN', 'C
               END), 0)::int AS booked_seats
        FROM bookings booking
        JOIN workspaces booked_workspace ON booked_workspace.id = booking.workspace_id
-       LEFT JOIN inventory_items inventory ON inventory.id = booking.inventory_item_id
+       LEFT JOIN branch_inventory_items inventory
+         ON inventory.inventory_item_id = booking.inventory_item_id
+        AND inventory.branch_id = booking.branch_id
        WHERE booking.workspace_id = $1
          AND booking.status IN ('CONFIRMED', 'REQUESTED')
          AND booking.starts_at < $3::timestamptz AND booking.ends_at > $2::timestamptz`,
@@ -459,32 +487,33 @@ router.post('/', allowRoles('SUPER_ADMIN', 'BRANCH_ADMIN', 'RECEPTION_ADMIN', 'C
     let itemId = inventoryItemId || ws.rows[0].inventory_item_id;
     if (isCustomerPayment && (!itemId || !/^[0-9a-f]{8}-/i.test(itemId))) {
       const catalogItem = await client.query(
-        `SELECT id FROM inventory_items
-         WHERE LOWER(name) = LOWER($1) AND is_active=TRUE AND sellable=TRUE
-         ORDER BY created_at ASC LIMIT 1`,
-        [req.body.itemName || '']
+        `SELECT item.inventory_item_id AS id
+         FROM branch_inventory_items item
+         WHERE item.branch_id=$1 AND LOWER(item.name)=LOWER($2)
+           AND item.is_active=TRUE AND item.sellable=TRUE
+         ORDER BY item.created_at ASC LIMIT 1`,
+        [branch, req.body.itemName || '']
       );
       itemId = catalogItem.rows[0]?.id || null;
     }
     let rate = 0, tax = 0;
+    let hasBranchPrice = false;
     if (itemId && /^[0-9a-f]{8}-/i.test(itemId)) {
       const item = await client.query(
-        `SELECT rate, tax_percent FROM inventory_items
-         WHERE id=$1 AND is_active=TRUE AND sellable=TRUE`,
-        [itemId]
+        `SELECT rate, tax_percent FROM branch_inventory_items
+         WHERE inventory_item_id=$1 AND branch_id=$2 AND is_active=TRUE AND sellable=TRUE`,
+        [itemId, branch]
       );
       if (item.rowCount) {
         rate = Number(item.rows[0].rate);
         tax = Number(item.rows[0].tax_percent);
+        hasBranchPrice = true;
       }
     }
-    if (isCustomerPayment && !rate) {
+    if (!hasBranchPrice) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ error: 'The selected plan has no active server-side price. Please contact the branch.' });
+      return res.status(400).json({ error: 'The selected plan has no active price configured for this branch. Please contact the branch.' });
     }
-    if (!rate && req.body.unitPrice) rate = Number(req.body.unitPrice);
-    if (!rate && req.body.total) rate = Number(req.body.total);
-    if (!rate) rate = 500;
 
     const baseSubtotal = rate * Number(quantity);
     let parkingSubtotal = 0;
@@ -493,9 +522,10 @@ router.post('/', allowRoles('SUPER_ADMIN', 'BRANCH_ADMIN', 'RECEPTION_ADMIN', 'C
     const parkingItemId = req.body.parkingItemId;
     if (parkingItemId && isCustomerPayment) {
       const parkingItem = await client.query(
-        `SELECT rate, tax_percent FROM inventory_items
-         WHERE name ILIKE '%parking%' AND is_active=TRUE AND sellable=TRUE
-         ORDER BY created_at ASC LIMIT 1`
+        `SELECT rate, tax_percent FROM branch_inventory_items
+         WHERE branch_id=$1 AND name ILIKE '%parking%' AND is_active=TRUE AND sellable=TRUE
+         ORDER BY created_at ASC LIMIT 1`,
+        [branch]
       );
       if (!parkingItem.rowCount) {
         await client.query('ROLLBACK');
@@ -506,8 +536,8 @@ router.post('/', allowRoles('SUPER_ADMIN', 'BRANCH_ADMIN', 'RECEPTION_ADMIN', 'C
       parkingTaxAmount = Number(((parkingSubtotal * parkingTaxRate) / 100).toFixed(2));
     } else if (parkingItemId && /^[0-9a-f]{8}-/i.test(parkingItemId)) {
       const parkingItem = await client.query(
-        'SELECT rate, tax_percent FROM inventory_items WHERE id=$1 AND is_active=TRUE AND sellable=TRUE',
-        [parkingItemId]
+        'SELECT rate, tax_percent FROM branch_inventory_items WHERE inventory_item_id=$1 AND branch_id=$2 AND is_active=TRUE AND sellable=TRUE',
+        [parkingItemId, branch]
       );
       if (parkingItem.rowCount) {
         parkingSubtotal = Number(parkingItem.rows[0].rate);
@@ -816,7 +846,7 @@ router.get('/:id', ah(async (req, res) => {
 
 router.patch('/:id/status', allowRoles(...adminRoles), ah(async (req, res) => {
   const { status } = req.body;
-  const normalized = String(status).toUpperCase();
+  const normalized = typeof status === 'string' ? status.trim().toUpperCase() : '';
   if (!['REQUESTED', 'CONFIRMED', 'CANCELLED', 'COMPLETED'].includes(normalized)) {
     return res.status(400).json({ error: 'Invalid booking status.' });
   }

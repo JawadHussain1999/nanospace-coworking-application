@@ -57,6 +57,19 @@ async function run() {
       }
       items[name] = itemId;
     }
+    await client.query(
+      `INSERT INTO branch_inventory_items(
+         branch_id,inventory_item_id,name,description,hsn_sac,rate,unit,tax_percent,
+         product_type,is_active,sellable,track_inventory
+       )
+       SELECT branch.id,item.id,item.name,item.description,item.hsn_sac,item.rate,item.unit,
+              item.tax_percent,item.product_type,item.is_active,item.sellable,item.track_inventory
+       FROM branches branch
+       CROSS JOIN inventory_items item
+       WHERE item.id=ANY($1::uuid[]) AND item.shared_catalog=TRUE
+       ON CONFLICT(branch_id,inventory_item_id) DO NOTHING`,
+      [Object.values(items)]
+    );
 
     // Users: set DEMO_USER_PASSWORD in .env before running to customize.
     const demoPassword = process.env.DEMO_USER_PASSWORD || 'Demo@12345';
@@ -168,7 +181,10 @@ async function run() {
       const [branchCode,email,seatCode,dayOffset,hourOffset] = bookingSpecs[i];
       const ws = workspaces[`${branchCode}:${seatCode}`];
       const customer = customers[email];
-      const item = await client.query('SELECT rate,tax_percent FROM inventory_items WHERE id=$1',[ws.inventory_item_id]);
+      const item = await client.query(
+        'SELECT rate,tax_percent FROM branch_inventory_items WHERE inventory_item_id=$1 AND branch_id=$2',
+        [ws.inventory_item_id, branches[branchCode].id]
+      );
       const start = new Date(Date.now() + dayOffset*86400000);
       start.setHours(9+hourOffset,0,0,0);
       const end = new Date(start.getTime() + (ws.workspace_type==='MEETING_ROOM'?2:8)*3600000);

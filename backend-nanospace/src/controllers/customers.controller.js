@@ -7,6 +7,7 @@ const ah = require('../utils/asyncHandler');
 const { allowRoles } = require('../middleware/auth');
 const { createPasswordSetupLink } = require('../utils/accountWelcome');
 const { sendAccountWelcomeEmail } = require('../utils/mailer');
+const { notifyBranchAdmins } = require('../utils/inAppNotifications');
 const gstinLookupLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 60,
@@ -176,6 +177,17 @@ router.post('/', allowRoles('SUPER_ADMIN', 'BRANCH_ADMIN', 'RECEPTION_ADMIN'), a
       [createdUser.id, assignedBranch, fullName.trim(), normalizedEmail, normalizedPhone, companyName || null, normalizedGstin, normalizedPan, String(plan || ''), normalizedAdvance]
     );
     customer = result.rows[0];
+    const branchResult = assignedBranch
+      ? await client.query('SELECT name FROM branches WHERE id = $1', [assignedBranch])
+      : { rows: [] };
+    const companyLabel = customer.company_name ? ` (${customer.company_name})` : '';
+    const branchLabel = branchResult.rows[0]?.name ? ` at ${branchResult.rows[0].name}` : '';
+    await notifyBranchAdmins(
+      client,
+      assignedBranch,
+      'New customer added',
+      `${customer.full_name}${companyLabel} was added${branchLabel}.`
+    );
     passwordSetupUrl = await createPasswordSetupLink(client, createdUser.id);
     await client.query('COMMIT');
   } catch (error) {

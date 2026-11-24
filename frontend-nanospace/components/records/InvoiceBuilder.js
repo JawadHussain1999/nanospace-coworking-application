@@ -9,6 +9,7 @@ import { createApiRecord } from '../../services/apiRecords';
 import { readDemoJson, writeDemoJson } from '../../services/demoStorage';
 import { showError, showSuccess } from '../../utils/toast';
 import CustomerQuickCreateModal from '../customers/CustomerQuickCreateModal';
+import useDataChangeVersion from '../../hooks/useDataChangeVersion';
 
 const money = (value) => new Intl.NumberFormat('en-IN', {
   style: 'currency',
@@ -59,12 +60,14 @@ function getLocalInvoiceNumber(branch) {
 }
 
 export default function InvoiceBuilder({ user }) {
+  const dataChangeVersion = useDataChangeVersion();
   const router = useRouter();
   const isSuperAdmin = String(user.role || '').toLowerCase() === 'super_admin';
   const canCreateCustomers = ['super_admin', 'branch_admin', 'reception_admin'].includes(String(user.role || '').toLowerCase());
   const [customers, setCustomers] = useState(() => isApiEnabled
     ? []
     : demoCustomers.map((customer) => ({ ...customer, id: getCustomerId(customer) })));
+  const [apiBranches, setApiBranches] = useState([]);
   const [customerQuickCreateOpen, setCustomerQuickCreateOpen] = useState(false);
   const [customersLoading, setCustomersLoading] = useState(isApiEnabled);
   const [saving, setSaving] = useState(false);
@@ -84,7 +87,6 @@ export default function InvoiceBuilder({ user }) {
   const [inventorySort, setInventorySort] = useState('id');
   const [activeInvoiceItemKey, setActiveInvoiceItemKey] = useState(null);
   const [paymentMode, setPaymentMode] = useState('unpaid');
-  const [paymentAmount, setPaymentAmount] = useState('');
   const [form, setForm] = useState(() => {
     const today = new Date();
     const due = new Date(today);
@@ -100,18 +102,17 @@ export default function InvoiceBuilder({ user }) {
   });
 
   const branchOptions = isSuperAdmin
-    ? BRANCHES
+    ? (apiBranches.length ? apiBranches : BRANCHES)
     : [getInitialInvoiceBranch(user)];
   const selectedCustomer = customers.find((customer) => String(getCustomerId(customer)) === String(form.customerId));
   const subtotal = useMemo(() => Number(items.reduce((sum, item) =>
     sum + (Number(item.quantity) || 0) * (Number(item.rate) || 0), 0).toFixed(2)), [items]);
-  const tax = Number((subtotal * 0.18).toFixed(2));
+  const tax = Number(items.reduce((sum, item) => {
+    const lineSubtotal = (Number(item.quantity) || 0) * (Number(item.rate) || 0);
+    return sum + Number((lineSubtotal * (Number(item.taxPercent) || 0) / 100).toFixed(2));
+  }, 0).toFixed(2));
   const total = Number((subtotal + tax).toFixed(2));
-  const paidAmount = paymentMode === 'paid'
-    ? total
-    : paymentMode === 'partial'
-      ? Math.min(total, Math.max(0, Number(paymentAmount) || 0))
-      : 0;
+  const paidAmount = paymentMode === 'paid' ? total : 0;
   const filteredInventory = inventoryItems.filter((item) =>
     item.status === 'Active'
     && `${item.name || ''} ${item.id} ${item.description || ''}`.toLowerCase().includes(inventorySearch.toLowerCase())
@@ -144,7 +145,7 @@ export default function InvoiceBuilder({ user }) {
       });
 
     return () => { active = false; };
-  }, [form.branch]);
+  }, [dataChangeVersion, form.branch]);
 
   useEffect(() => {
     let active = true;
@@ -169,13 +170,42 @@ export default function InvoiceBuilder({ user }) {
       .finally(() => { if (active) setCustomersLoading(false); });
 
     return () => { active = false; };
-  }, []);
+  }, [dataChangeVersion]);
+
+  useEffect(() => {
+    if (!isApiEnabled || !isSuperAdmin) return undefined;
+    let active = true;
+    api.branches.list()
+      .then((response) => {
+        const branches = getApiCollection(response).filter((branch) =>
+          branch.is_active !== false && branch.isActive !== false
+        );
+        const names = branches.map((branch) => branch.name || branch.branchName || branch.branch_name).filter(Boolean);
+        if (!active) return;
+        setApiBranches(names);
+        setForm((current) => names.some((name) => name.toLowerCase() === current.branch.toLowerCase())
+          ? current
+          : { ...current, branch: names[0] || current.branch });
+      })
+      .catch((error) => {
+        console.error('Could not load active invoice branches:', error);
+        if (active) setNotice({ color: 'danger', text: getApiErrorMessage(error, 'Branches could not be loaded for the invoice.') });
+      });
+    return () => { active = false; };
+  }, [dataChangeVersion, isSuperAdmin]);
 
   useEffect(() => {
     let active = true;
     if (!isApiEnabled) return undefined;
 
-    api.inventory.list()
+    api.branches.list()
+      .then(async (branchResponse) => {
+        const branchRecord = getApiCollection(branchResponse).find((item) =>
+          String(item.name || item.branchName || item.branch_name || '').toLowerCase() === form.branch.toLowerCase()
+        );
+        if (!branchRecord) throw new Error(`Branch "${form.branch}" could not be found.`);
+        return api.inventory.list({ branchId: branchRecord.id || branchRecord._id });
+      })
       .then((response) => {
         if (active) {
           setInventoryItems(getApiCollection(response)
@@ -189,17 +219,22 @@ export default function InvoiceBuilder({ user }) {
       });
 
     return () => { active = false; };
-  }, []);
+  }, [dataChangeVersion, form.branch]);
 
   const updateForm = (key, value) => {
     setForm((current) => ({ ...current, [key]: value }));
+    if (key === 'branch') {
+      setItems([createInvoiceLine()]);
+      setPendingProducts([]);
+      setActiveInvoiceItemKey(null);
+    }
     if (errors[key]) setErrors((current) => ({ ...current, [key]: null }));
   };
 
   const updateItem = (key, field, value) => {
     setItems((current) => current.map((item) => item.key === key ? { ...item, [field]: value } : item));
-    if (errors.item || errors.quantity) {
-      setErrors((current) => ({ ...current, item: null, quantity: null }));
+    if (errors.item || errors.quantity || errors.rate) {
+      setErrors((current) => ({ ...current, item: null, quantity: null, rate: null }));
     }
   };
 
@@ -225,12 +260,11 @@ export default function InvoiceBuilder({ user }) {
     const selectedLines = pendingProducts.map((product, index) => ({
       key: index === 0 ? activeInvoiceItemKey : createInvoiceLine().key,
       productId: product.id,
-      description: [product.name, product.description && product.description !== product.name ? product.description : ''].filter(Boolean).join(' — ')
-        || product.description
-        || product.name
-        || '',
+      name: product.name || product.description || '',
+      description: product.description || '',
       quantity: '1',
       rate: String(product.rate),
+      taxPercent: Number(product.taxPercent) || 0,
     }));
     setItems((current) => {
       const targetIndex = current.findIndex((item) => item.key === activeInvoiceItemKey);
@@ -238,6 +272,11 @@ export default function InvoiceBuilder({ user }) {
 
       const target = current[targetIndex];
       selectedLines[0].quantity = target.quantity;
+      if (String(selectedLines[0].productId) === String(target.productId)) {
+        selectedLines[0].name = target.name;
+        selectedLines[0].description = target.description;
+        selectedLines[0].rate = target.rate;
+      }
       const next = [...current];
       next.splice(targetIndex, 1, ...selectedLines);
       return next;
@@ -254,12 +293,10 @@ export default function InvoiceBuilder({ user }) {
     if (!form.dueDate) nextErrors.dueDate = 'Enter the due date.';
     if (form.date && form.dueDate && form.dueDate < form.date) nextErrors.dueDate = 'Due date cannot be before the invoice date.';
     if (items.some((item) => !item.productId)) nextErrors.item = 'Select a product for every invoice line.';
+    if (items.some((item) => !String(item.name || '').trim())) nextErrors.item = 'Enter a product name for every invoice line.';
     if (items.some((item) => !Number.isFinite(Number(item.quantity)) || Number(item.quantity) <= 0)) nextErrors.quantity = 'Enter a quantity greater than zero for every item.';
+    if (items.some((item) => item.rate === '' || !Number.isFinite(Number(item.rate)) || Number(item.rate) < 0)) nextErrors.rate = 'Enter a valid non-negative unit price for every item.';
     if (total <= 0) nextErrors.item = 'Invoice total must be greater than zero.';
-    if (paymentMode === 'partial' && (paidAmount <= 0 || paidAmount >= total)) {
-      nextErrors.paymentAmount = 'Enter a payment amount less than the invoice total.';
-    }
-
     if (Object.keys(nextErrors).length) {
       setErrors(nextErrors);
       return;
@@ -285,16 +322,18 @@ export default function InvoiceBuilder({ user }) {
       items: items.map((item) => ({
         inventoryItemId: item.productId,
         quantity: Number(item.quantity),
+        name: item.name.trim(),
+        description: item.description,
+        unitRate: Number(item.rate),
+        taxPercent: Number(item.taxPercent) || 0,
       })),
       notes,
     };
 
     try {
       let createdInvoice;
-      let emailStatus = 'not_sent';
       if (isApiEnabled) {
         createdInvoice = await createApiRecord('/finance', record);
-        emailStatus = createdInvoice?.emailStatus || 'no_email';
       } else {
         const invoiceNumber = getLocalInvoiceNumber(form.branch);
         setInvoiceNumber(invoiceNumber);
@@ -317,15 +356,6 @@ export default function InvoiceBuilder({ user }) {
 
       const assignedNumber = createdInvoice?.invoice_number || createdInvoice?.id || invoiceNumber;
       showSuccess(`Invoice ${assignedNumber} created successfully.`);
-      if (emailStatus === 'sent') {
-        showSuccess(`Invoice emailed to ${selectedCustomer.email}.`);
-      } else if (emailStatus === 'failed') {
-        showError(`Invoice ${assignedNumber} was created, but could not be emailed. Check the backend SMTP settings.`);
-      } else if (emailStatus === 'no_email') {
-        showError('Invoice was created, but the selected customer has no deliverable email address.');
-      } else {
-        showError('Invoice was created locally. Email delivery requires API mode and configured backend SMTP settings.');
-      }
       await router.push('/finance');
     } catch (error) {
       console.error('Could not create invoice:', error);
@@ -370,19 +400,19 @@ export default function InvoiceBuilder({ user }) {
                     {customers.map((customer) => (
                       <option key={getCustomerId(customer)} value={getCustomerId(customer)}>
                         {getCustomerName(customer)}{getCustomerCompany(customer) ? ` — ${getCustomerCompany(customer)}` : ''}
+                        {isSuperAdmin && customer.branch ? ` · Home: ${customer.branch}` : ''}
                       </option>
                     ))}
                   </Input>
                   {canCreateCustomers && (
                     <Button
                       type="button"
-                      color="link"
                       size="sm"
-                      className="p-0 mt-1"
+                      className="customer-quick-add-button"
                       disabled={customersLoading}
                       onClick={() => setCustomerQuickCreateOpen(true)}
                     >
-                      <FiPlus className="me-1" />Add customer
+                      <FiPlus className="customer-quick-add-button-icon" />Add customer
                     </Button>
                   )}
                   {errors.customerId && <FormFeedback>{errors.customerId}</FormFeedback>}
@@ -456,23 +486,33 @@ export default function InvoiceBuilder({ user }) {
                       <tr key={item.key}>
                         <td>{index + 1}</td>
                         <td>
-                          {item.productId ? (
-                            <>
-                              <strong>{item.description}</strong>
-                              <Button type="button" color="light" className="quote-add-line invoice-select-product" onClick={() => openProductPicker(item)}>
-                                <FiPlus /> Change product
-                              </Button>
-                            </>
-                          ) : (
-                            <Button type="button" color="light" className="quote-add-line invoice-select-product" onClick={() => openProductPicker(item)}>
-                              <FiPlus /> Select product
-                            </Button>
-                          )}
+                          <Input
+                            value={item.name || ''}
+                            maxLength="180"
+                            invalid={Boolean(errors.item)}
+                            placeholder="Select a product"
+                            aria-label={`Product name for invoice item ${index + 1}`}
+                            onChange={(event) => updateItem(item.key, 'name', event.target.value)}
+                          />
+                          {item.description && item.description !== item.name && <small className="d-block text-muted mt-1">{item.description}</small>}
+                          <Button type="button" color="light" className="quote-add-line invoice-select-product" onClick={() => openProductPicker(item)}>
+                            <FiPlus /> {item.productId ? 'Change product' : 'Select product'}
+                          </Button>
                         </td>
                         <td className="text-center">
                           <Input type="number" min="0.01" step="any" value={item.quantity} invalid={Boolean(errors.quantity)} aria-label={`Quantity for invoice item ${index + 1}`} onChange={(event) => updateItem(item.key, 'quantity', event.target.value)} />
                         </td>
-                        <td className="text-end">{money(item.rate)}</td>
+                        <td className="text-end">
+                          <Input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={item.rate}
+                            invalid={Boolean(errors.rate)}
+                            aria-label={`Unit price for invoice item ${index + 1}`}
+                            onChange={(event) => updateItem(item.key, 'rate', event.target.value)}
+                          />
+                        </td>
                         <td className="text-end"><strong>{money((Number(item.quantity) || 0) * (Number(item.rate) || 0))}</strong></td>
                         <td>
                           <Button type="button" color="link" className="quote-entry-remove" aria-label={`Remove invoice item ${index + 1}`} disabled={items.length === 1} onClick={() => setItems((current) => current.filter((entry) => entry.key !== item.key))}>
@@ -500,7 +540,6 @@ export default function InvoiceBuilder({ user }) {
                 <legend>Payment status</legend>
                 {[
                   ['unpaid', 'Unpaid'],
-                  ['partial', 'Partially paid'],
                   ['paid', 'Paid'],
                 ].map(([value, label]) => (
                   <label key={value} className={paymentMode === value ? 'is-selected' : ''}>
@@ -509,22 +548,12 @@ export default function InvoiceBuilder({ user }) {
                       name="invoice-payment-status"
                       value={value}
                       checked={paymentMode === value}
-                      onChange={() => {
-                        setPaymentMode(value);
-                        setErrors((current) => ({ ...current, paymentAmount: null }));
-                      }}
+                      onChange={() => setPaymentMode(value)}
                     />
                     <span>{label}</span>
                   </label>
                 ))}
               </fieldset>
-              {paymentMode === 'partial' && (
-                <FormGroup>
-                  <Label for="invoice-route-payment-amount">Payment received</Label>
-                  <Input id="invoice-route-payment-amount" type="number" min="0.01" max={total} step="0.01" value={paymentAmount} invalid={Boolean(errors.paymentAmount)} onChange={(event) => { setPaymentAmount(event.target.value); setErrors((current) => ({ ...current, paymentAmount: null })); }} />
-                  {errors.paymentAmount && <FormFeedback>{errors.paymentAmount}</FormFeedback>}
-                </FormGroup>
-              )}
               {selectedCustomer && <div className="invoice-builder-customer-note"><strong>{getCustomerName(selectedCustomer)}</strong><span>{[getCustomerCompany(selectedCustomer), selectedCustomer.email, selectedCustomer.phone].filter(Boolean).join(' · ')}</span></div>}
             </div>
             <div className="quote-total-panel">

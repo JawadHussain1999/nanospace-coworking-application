@@ -5,6 +5,8 @@ const jwt = require('jsonwebtoken');
 const pool = require('../models/database.model');
 const asyncHandler = require('../utils/asyncHandler');
 const { authenticate } = require('../middleware/auth');
+const { notifyBranchAdmins } = require('../utils/inAppNotifications');
+const liveChanges = require('../utils/liveChanges');
 const {
   sendOtpEmail,
   sendPasswordResetEmail,
@@ -134,7 +136,7 @@ router.post('/signup', asyncHandler(async (req, res) => {
   }
 
   const branchResult = await pool.query(
-    'SELECT id FROM branches WHERE id = $1 AND is_active = TRUE',
+    'SELECT id, name FROM branches WHERE id = $1 AND is_active = TRUE',
     [branchId]
   );
   if (!branchResult.rowCount) {
@@ -142,10 +144,7 @@ router.post('/signup', asyncHandler(async (req, res) => {
   }
 
   const existing = await pool.query(
-    `SELECT 1 FROM users WHERE LOWER(email) = $1
-     UNION ALL
-     SELECT 1 FROM customers WHERE LOWER(email) = $1
-     LIMIT 1`,
+    'SELECT 1 FROM users WHERE LOWER(email) = $1 LIMIT 1',
     [email]
   );
   if (existing.rowCount) {
@@ -167,6 +166,13 @@ router.post('/signup', asyncHandler(async (req, res) => {
        VALUES($1, $2, $3, $4, $5, $6)`,
       [userResult.rows[0].id, branchId, fullName, email, phone, companyName || null]
     );
+    const companyLabel = companyName ? ` (${companyName})` : '';
+    await notifyBranchAdmins(
+      client,
+      branchId,
+      'New customer registered',
+      `${fullName}${companyLabel} registered online at ${branchResult.rows[0].name}.`
+    );
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');
@@ -177,6 +183,8 @@ router.post('/signup', asyncHandler(async (req, res) => {
   } finally {
     client.release();
   }
+
+  await liveChanges.publish(pool);
 
   const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/+$/, '');
   const emailResult = await sendAccountWelcomeEmail({

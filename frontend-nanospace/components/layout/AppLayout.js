@@ -4,6 +4,7 @@ import { Spinner } from 'reactstrap';
 import { useAuth } from '../../context/AuthContext';
 import Sidebar from './Sidebar';
 import Topbar from './Topbar';
+import { isApiEnabled, startLiveUpdates } from '../../services/api';
 const THEME_STORAGE_KEY = 'nanospace-theme';
 let currentTheme = false;
 
@@ -32,6 +33,10 @@ export default function AppLayout({ children }) {
  const darkMode = useSyncExternalStore(subscribeToTheme, getThemeSnapshot, getServerThemeSnapshot);
  useEffect(() => { if (ready && !user) router.replace('/'); }, [ready, user, router]);
  useEffect(() => {
+   if (!ready || !user || !isApiEnabled) return undefined;
+   return startLiveUpdates();
+ }, [ready, user?.id]);
+ useEffect(() => {
    document.body.classList.toggle('theme-dark', darkMode);
    return () => document.body.classList.remove('theme-dark');
  }, [darkMode]);
@@ -49,7 +54,7 @@ export default function AppLayout({ children }) {
   return (
     <div className={`app-shell${darkMode ? ' theme-dark' : ''}`}>
      <Sidebar user={user} open={mobileOpen} onClose={() => setMobileOpen(false)} />
-     <main className="main-area">
+     <main className={`main-area${router.asPath.split('?')[0].startsWith('/other-services') ? ' other-services-main-area' : ''}`}>
        <Topbar
          user={user}
          darkMode={darkMode}

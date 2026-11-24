@@ -17,6 +17,8 @@ import UserAccountsManagement from '../components/users/UserAccountsManagement';
 import KycDocumentsManagement from '../components/customers/KycDocumentsManagement';
 import BackupsManagement from '../components/settings/BackupsManagement';
 import BulkImportManagement from '../components/settings/BulkImportManagement';
+import OtherServicesDirectory from '../components/services/OtherServicesDirectory';
+import AgreementManagement from '../components/agreements/AgreementManagement';
 import { getMenuForRole } from '../utils/permissions';
 
 export default function DynamicPage() {
@@ -30,7 +32,10 @@ export default function DynamicPage() {
   const canAccessFinance = menu.some((group) => group.items.some((item) => item.path === '/finance'));
   const canCreateCustomer = menu.some((group) => group.items.some((item) => item.path === '/customers')) &&
     ['super_admin', 'branch_admin', 'reception_admin'].includes(user?.role);
+  const canAccessOtherServices = menu.some((group) => group.items.some((item) => item.path === '/other-services'));
+  const isOtherServicesDetail = path.startsWith('/other-services/');
   const isAllowedRoute = menu.some((group) => group.items.some((item) => item.path === path)) ||
+    (isOtherServicesDetail && canAccessOtherServices) ||
     (path === '/quotations/new' && canAccessQuotations) ||
     (path === '/finance/new' && canAccessFinance) ||
     (path === '/customers/new' && canCreateCustomer) ||
@@ -51,7 +56,7 @@ export default function DynamicPage() {
     return <AppLayout><Alert color="warning">Your account has no branch assigned. Contact a Super Admin to configure your branch access.</Alert></AppLayout>;
   }
 
-  const title = path === '/finance/new' ? 'New Invoice' : path === '/customers/new' ? 'Add New Customer' : path.split('/')[1]?.replace(/-/g, ' ') || 'NanoSpace';
+  const title = path === '/finance/new' ? 'New Invoice' : path === '/customers/new' ? 'Add New Customer' : path.startsWith('/other-services') ? 'Other Services' : path.split('/')[1]?.replace(/-/g, ' ') || 'NanoSpace';
   let content;
   if (path === '/in-person-booking' || path === '/new-booking' || path === '/book-workspace') content = <BookingExperience user={user} />;
   else if (path === '/quotations' && canAccessQuotations) content = <QuotationHistory user={user} refreshToken={quotationRefresh} />;
@@ -65,6 +70,13 @@ export default function DynamicPage() {
   else if (path === '/settings') content = <UserAccountsManagement user={user} />;
   else if (path === '/backups' && user.role === 'super_admin') content = <BackupsManagement />;
   else if (path === '/bulk-import') content = <BulkImportManagement user={user} />;
+  else if (path === '/other-services' || isOtherServicesDetail) content = (
+    <OtherServicesDirectory
+      user={user}
+      categorySlug={isOtherServicesDetail ? decodeURIComponent(path.slice('/other-services/'.length)) : ''}
+    />
+  );
+  else if (path === '/agreements') content = <AgreementManagement user={user} />;
   else content = <PageContent key={path} path={path} user={user} />;
 
   return (

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Badge, Button, Card, CardBody, Form, FormGroup, Input, Label, Spinner } from 'reactstrap';
-import { FiCheck, FiDownload, FiFileText, FiUpload, FiX, FiTrash2, FiPlus } from 'react-icons/fi';
+import { FiCheck, FiDownload, FiFileText, FiUpload, FiX, FiTrash2, FiPlus, FiEye } from 'react-icons/fi';
 import DataTable from '../shared/DataTable';
 import DeleteConfirmModal from '../shared/DeleteConfirmModal';
+import DocumentPreviewModal from '../shared/DocumentPreviewModal';
 import { customers as sampleCustomers } from '../../data/mockData';
 import { demoCustomers } from '../../data/inventory';
 import { useAppSelector } from '../../store/hooks';
@@ -10,6 +11,7 @@ import { deleteKycDocument, getKycDocuments, saveKycDocument, updateKycDocumentS
 import { api, getApiCollection, getApiErrorMessage, isApiEnabled, normalizeApiCustomer } from '../../services/api';
 import { showSuccess, showError } from '../../utils/toast';
 import CustomerQuickCreateModal from './CustomerQuickCreateModal';
+import useDataChangeVersion from '../../hooks/useDataChangeVersion';
 
 const allowedFiles = {
   pdf: 'application/pdf',
@@ -18,7 +20,7 @@ const allowedFiles = {
   jpeg: 'image/jpeg',
 };
 const maxFileSize = 10 * 1024 * 1024;
-const documentTypes = ['Aadhaar Card', 'PAN Card', 'Passport', 'Driving Licence', 'Voter ID', 'Company PAN', 'Other'];
+const documentTypes = ['Aadhar Card', 'PAN Card', 'Company Inc.'];
 const reviewRoles = ['super_admin', 'branch_admin', 'reception_admin'];
 const formatFileSize = (bytes) => bytes < 1024 * 1024
   ? `${Math.max(1, Math.round(bytes / 1024))} KB`
@@ -26,6 +28,7 @@ const formatFileSize = (bytes) => bytes < 1024 * 1024
 const formatDate = (date) => new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium' }).format(new Date(date));
 
 export default function KycDocumentsManagement({ user }) {
+  const dataChangeVersion = useDataChangeVersion();
   const userAccounts = useAppSelector((state) => state.userAccounts);
   const canReview = reviewRoles.includes(user.role);
   const isCustomer = user.role === 'customer';
@@ -42,7 +45,17 @@ export default function KycDocumentsManagement({ user }) {
   const [file, setFile] = useState(null);
   const [notice, setNotice] = useState(null);
   const [docToDelete, setDocToDelete] = useState(null);
+  const [previewDocument, setPreviewDocument] = useState(null);
+  const [previewUrl, setPreviewUrl] = useState('');
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState('');
+  const previewUrlRef = useRef('');
+  const previewRequestRef = useRef(0);
   const fileInputRef = useRef(null);
+
+  useEffect(() => () => {
+    if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+  }, []);
 
   const customerOptions = useMemo(() => {
     const candidates = [...(isApiEnabled ? apiCustomers : [
@@ -124,7 +137,7 @@ export default function KycDocumentsManagement({ user }) {
         if (active) setLoading(false);
       });
     return () => { active = false; };
-  }, [canReview, isCustomer, isEmployee, user, user.email, user.id]);
+  }, [canReview, dataChangeVersion, isCustomer, isEmployee, user, user.email, user.id]);
 
   const uploadDocument = async (event) => {
     event.preventDefault();
@@ -203,6 +216,30 @@ export default function KycDocumentsManagement({ user }) {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
+  const previewDocumentFile = async (document) => {
+    const requestId = ++previewRequestRef.current;
+    if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+    previewUrlRef.current = '';
+    setPreviewDocument(document);
+    setPreviewUrl('');
+    setPreviewError('');
+    setPreviewLoading(true);
+    try {
+      const blob = document.fileBlob || await api.documents.download(document.id);
+      if (requestId !== previewRequestRef.current) return;
+      if (!blob) throw new Error('The document file is unavailable.');
+      const url = URL.createObjectURL(blob);
+      previewUrlRef.current = url;
+      setPreviewUrl(url);
+    } catch (error) {
+      if (requestId !== previewRequestRef.current) return;
+      console.error('Could not preview KYC document:', error);
+      setPreviewError(getApiErrorMessage(error, 'The document could not be previewed.'));
+    } finally {
+      if (requestId === previewRequestRef.current) setPreviewLoading(false);
+    }
+  };
+
   const promptDeleteDocument = (doc) => {
     setDocToDelete(doc);
   };
@@ -268,6 +305,7 @@ export default function KycDocumentsManagement({ user }) {
       label: 'Actions',
       render: (_, doc) => (
         <div className="d-flex gap-2">
+          <Button color="light" size="sm" onClick={() => previewDocumentFile(doc)} aria-label={`Preview ${doc.fileName}`}><FiEye /></Button>
           <Button color="light" size="sm" onClick={() => downloadDocument(doc)} aria-label={`Download ${doc.fileName}`}><FiDownload /></Button>
           <Button color="light" size="sm" disabled={busy} onClick={() => promptDeleteDocument(doc)} aria-label={`Delete ${doc.fileName}`}><FiTrash2 /></Button>
           {canReview && doc.status === 'Pending' && (
@@ -308,8 +346,8 @@ export default function KycDocumentsManagement({ user }) {
                 {customerOptions.map((customer) => <option key={customer.email} value={customer.email}>{customer.name} · {customer.branch}</option>)}
               </Input>
               {canReview && (
-                <Button type="button" color="link" size="sm" className="p-0 mt-1" onClick={() => setCustomerQuickCreateOpen(true)}>
-                  <FiPlus className="me-1" />Add customer
+                <Button type="button" size="sm" className="customer-quick-add-button" onClick={() => setCustomerQuickCreateOpen(true)}>
+                  <FiPlus className="customer-quick-add-button-icon" />Add customer
                 </Button>
               )}
             </FormGroup>}
@@ -327,6 +365,7 @@ export default function KycDocumentsManagement({ user }) {
                   <Label for="kyc-file">Document file</Label>
                   <Input id="kyc-file" type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" required innerRef={fileInputRef} onChange={(event) => setFile(event.target.files?.[0] || null)} />
                   <small className="text-secondary">Upload a PDF, PNG or JPEG file, up to 10 MB.</small>
+                  {file && <div><Button type="button" color="link" size="sm" className="px-0" onClick={() => previewDocumentFile({ fileName: file.name, mimeType: file.type, fileBlob: file })}><FiEye className="me-1" />Preview selected file</Button></div>}
                 </FormGroup>
               </div>
             </div>
@@ -378,6 +417,23 @@ export default function KycDocumentsManagement({ user }) {
         cancelText="Cancel"
         busy={busy}
       />
+      <DocumentPreviewModal
+        isOpen={Boolean(previewDocument)}
+        onClose={() => {
+          previewRequestRef.current += 1;
+          if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+          previewUrlRef.current = '';
+          setPreviewUrl('');
+          setPreviewLoading(false);
+          setPreviewDocument(null);
+        }}
+        title={previewDocument?.documentType || previewDocument?.fileName}
+        fileName={previewDocument?.fileName}
+        mimeType={previewDocument?.mimeType || previewDocument?.mime_type}
+        previewUrl={previewUrl}
+        loading={previewLoading}
+        error={previewError}
+      />
     </div>
   );
 }
@@ -386,6 +442,7 @@ function normalizeDocuments(documents, user) {
   return documents.map((document) => ({
     ...document,
     id: document.id || document._id,
+    status: normalizeDocumentStatus(document.status),
     customerEmail: document.customerEmail || document.customer_email || document.email || (user.role === 'customer' ? user.email : null),
     employeeEmail: document.employeeEmail || document.employee_email || (user.role === 'employee' ? user.email : null),
     customerName: document.customerName || document.customer?.name || document.customer?.full_name || (user.role === 'customer' || user.role === 'employee' ? user.name : ''),
@@ -394,4 +451,11 @@ function normalizeDocuments(documents, user) {
     uploadedAt: document.uploadedAt || document.createdAt,
     size: document.size || document.fileSize || 0,
   }));
+}
+
+function normalizeDocumentStatus(status) {
+  const normalized = String(status || '').trim().toUpperCase();
+  if (normalized === 'APPROVED') return 'Approved';
+  if (normalized === 'REJECTED') return 'Rejected';
+  return 'Pending';
 }

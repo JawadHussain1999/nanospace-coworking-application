@@ -11,8 +11,10 @@ import { addBooking } from '../../store/slices/workspaceSlice';
 import { hydrateInventory } from '../../store/slices/inventorySlice';
 import { showSuccess, showError } from '../../utils/toast';
 import { api, getApiCollection, getApiErrorMessage, getApiPayload, isApiEnabled, normalizeApiCustomer, normalizeInventoryItem } from '../../services/api';
+import useDataChangeVersion from '../../hooks/useDataChangeVersion';
 
 export default function WorkspaceManagement({ user }) {
+  const dataChangeVersion = useDataChangeVersion();
   const dispatch = useDispatch();
   const router = useRouter();
   const inventory = useSelector((state) => state.inventory);
@@ -67,13 +69,18 @@ export default function WorkspaceManagement({ user }) {
     if (!isApiEnabled) return;
     dispatch(hydrateInventory([]));
     try {
-      const [workspaceResponse, customerResponse, inventoryResponse] = await Promise.all([
+      const [workspaceResponse, customerResponse] = await Promise.all([
         api.workspaces.list((user.role === 'super_admin' || user.branch === 'All Branches') ? undefined : { branch: user.branch }),
         api.customers.list((user.role === 'super_admin' || user.branch === 'All Branches') ? undefined : { branch: user.branch }),
-        api.inventory.list(),
       ]);
       const branchResponse = await api.branches.list((user.role === 'super_admin' || user.branch === 'All Branches') ? undefined : { branch: user.branch });
       const branchRecords = getApiCollection(branchResponse);
+      const inventoryBranch = branchRecords.find((branch) =>
+        String(branch.name || branch.branchName || branch.branch_name || '').toLowerCase() === String(activeBranch || '').toLowerCase()
+      );
+      const inventoryResponse = inventoryBranch
+        ? await api.inventory.list({ branchId: inventoryBranch.id || inventoryBranch._id })
+        : { data: [] };
       setApiWorkspaces(getApiCollection(workspaceResponse));
       setApiBranches(branchRecords.map((branch) =>
         branch.name || branch.branchName || branch.branch_name
@@ -88,10 +95,11 @@ export default function WorkspaceManagement({ user }) {
       console.error('Could not load workspace booking data:', error);
       setNotice(getApiErrorMessage(error, 'Workspace data could not be loaded.'));
     }
-  }, [dispatch, user.branch, user.role]);
+  }, [activeBranch, dataChangeVersion, dispatch, user.branch, user.role]);
 
   useEffect(() => {
-    loadWorkspaceData();
+    const refreshTimeout = window.setTimeout(() => { loadWorkspaceData(); }, 0);
+    return () => window.clearTimeout(refreshTimeout);
   }, [loadWorkspaceData]);
 
   const reserveSeat = async () => {

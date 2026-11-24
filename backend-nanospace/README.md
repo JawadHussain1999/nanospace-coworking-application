@@ -12,7 +12,7 @@ Starter REST API for the NanoSpace co-working management system, based on the su
    ```sql
    CREATE DATABASE nanospace;
    ```
-2. Edit `.env` (or copy `.env.example` to `.env`) and set `DATABASE_URL` to your PostgreSQL connection string. Set a unique `JWT_SECRET` of at least 32 characters and configure the admin seed credentials before using `npm run seed:admin`.
+2. Edit `.env` (or copy `.env.example` to `.env`) and set `DATABASE_URL` to your PostgreSQL connection string. When using Neon’s pooled `DATABASE_URL`, also set `DATABASE_URL_UNPOOLED` to the direct connection URL; PostgreSQL `LISTEN`/`NOTIFY` requires a direct connection for cross-device live updates. Set a unique `JWT_SECRET` of at least 32 characters and configure the admin seed credentials before using `npm run seed:admin`.
 3. Install dependencies and create tables:
    ```bash
    npm install
@@ -22,6 +22,7 @@ Starter REST API for the NanoSpace co-working management system, based on the su
    npm run seed:simple
    npm run dev
    ```
+   Run `npm run db:setup` again on an existing database to apply schema updates. The API also applies the branch-specific inventory and agreement item migrations at startup.
 4. API runs on the port configured in `.env` (the included local configuration uses `http://localhost:5001`). Check `GET /api/health`.
 
 The seed script creates a Super Admin from `ADMIN_NAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` environment variables. It requires all three values and limits the password to 72 UTF-8 bytes (bcrypt's limit); choose a long, unique password. It does not use default credentials.
@@ -52,6 +53,8 @@ Branch Admin and Reception Admin are restricted to their assigned branch. Employ
 Password reset and account welcome emails use the existing `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, and optional `EMAIL_FROM` settings. Set `FRONTEND_URL` to the public frontend origin. Staff-created accounts receive a single-use password setup link that expires after 30 minutes; passwords are never emailed. Self-signups receive a welcome message with their login email. Configure SMTP before enabling account creation in production; delivery failures are reported without rolling back an already-created account.
 
 Customer lifecycle emails use the same SMTP settings: booking creation, confirmation/status or schedule changes, cancellations, verified payments, quotation creation/email, password reset links, and password-change alerts. A booking created from the shared Razorpay link remains pending until staff verifies the payment; the request email explains this manual verification. Customer email delivery is skipped for placeholder `@example.com` addresses. SMTP delivery failures are logged and do not undo saved bookings, payments, quotations, or password changes.
+
+Agreement invitations use these SMTP settings and include a quotation-style PDF plus a single-use signing link that expires after 14 days. Customers can review and accept from the link without signing in or from their authenticated customer portal. Acceptance requires consent, a typed full name, a recorded signing location, and at least one PDF/JPG/PNG attachment (up to five files, 10 MB each). Set `FRONTEND_URL` to the public frontend origin so invitations link to the correct site. Existing databases must run `npm run db:setup` to create the agreement-signing token and attachment tables.
 
 Customer creation can verify a GSTIN through Surepass and fill the registered company name automatically. Set `SUREPASS_TOKEN` in the backend environment; optionally set `SUREPASS_BASE_URL` to Surepass's sandbox API base URL when testing. The authenticated endpoint is `GET /api/customers/gstin/:gstin`; the token stays server-side.
 
@@ -89,6 +92,12 @@ Archives are stored in the application database, and automatic and manual archiv
 - `GET /api/inventory`
 - `POST /api/inventory` (Super Admin)
 - `PATCH /api/inventory/:id` (Super Admin)
+
+### Other services directory
+- `GET /api/other-services` returns active providers that are global or visible to the signed-in user's branch.
+- `GET /api/other-services?includeInactive=true` includes inactive providers for Super Admin and Branch Admin management.
+- `POST`, `PATCH /:id`, and `DELETE /:id` are available to Super Admins and Branch Admins. Branch Admin changes are scoped to their branch; provider removal is a soft deactivation.
+- Super Admins may create global providers or assign them to a branch. Branch Admin providers are automatically scoped to their branch.
 
 ### Workspaces / floor layout
 - `GET /api/workspaces?branchId=&floor=`
@@ -156,6 +165,6 @@ For a customer account, omit `customerId`; the API uses the authenticated user's
 ## Important production notes
 - This is a functional starter, not a fully audited production deployment.
 - Configure HTTPS, secrets management, backups, email/SMS, private object storage for KYC files, payment gateway verification, audit retention, and stricter validation/rate limits before production.
-- Payroll, attendance, leave, agreements, invoices, payment gateway, PDF generation, and document upload are planned extension modules; the supplied documentation defines them but does not specify all workflows/fields. Add those after confirming business rules.
+- Payroll, attendance, leave, invoices, and payment gateway remain planned extension modules; the supplied documentation defines them but does not specify all workflows/fields. Add those after confirming business rules.
 - `POST /api/attendance/import` is an authenticated Super Admin/Branch Admin endpoint for adding historical attendance entries. It validates staff/branch membership and rejects an existing staff/date record.
 - Use migrations in a production workflow rather than running setup SQL against a live database.

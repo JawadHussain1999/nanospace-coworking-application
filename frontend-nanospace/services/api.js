@@ -4,6 +4,7 @@ import { readDemoValue, writeDemoValue, removeDemoValue } from './demoStorage';
 
 export const isApiEnabled = process.env.NEXT_PUBLIC_API_MODE === 'api';
 export const API_TOKEN_KEY = 'nanospace_access_token';
+export const AUTH_SESSION_EXPIRED_EVENT = 'nanospace:auth-session-expired';
 const publicAuthRoutes = ['/auth/login', '/auth/signup', '/auth/forgot-password', '/auth/reset-password'];
 
 export const apiClient = axios.create({
@@ -12,61 +13,108 @@ export const apiClient = axios.create({
   headers: { Accept: 'application/json' },
 });
 
-let autoLoginPromise = null;
-apiClient.interceptors.request.use(async (config) => {
-  let token = readDemoValue(API_TOKEN_KEY);
-  const isPublicAuthRoute = publicAuthRoutes.some((route) => config.url?.includes(route));
-  if (!token && isApiEnabled && typeof window !== 'undefined' && !isPublicAuthRoute) {
-    if (!autoLoginPromise) {
-      autoLoginPromise = axios.post(
-        `${process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:5001/api'}/auth/login`,
-        { email: 'admin@nanospace.in', password: 'nanospace123' }
-      )
-        .then((r) => {
-          const t = r.data?.data?.token || r.data?.token;
-          if (t) {
-            writeDemoValue(API_TOKEN_KEY, t);
-            return t;
+export const DATA_CHANGED_EVENT = 'nanospace:data-changed';
+let lastChangeSignalAt = 0;
+
+export function notifyDataChanged() {
+  if (typeof window === 'undefined') return;
+  const now = Date.now();
+  if (now - lastChangeSignalAt < 200) return;
+  lastChangeSignalAt = now;
+  window.dispatchEvent(new Event(DATA_CHANGED_EVENT));
+}
+
+export function startLiveUpdates() {
+  if (typeof window === 'undefined' || !isApiEnabled) return () => {};
+  const controller = new AbortController();
+  let reconnectDelay = 1000;
+  let connectionErrorLogged = false;
+  const wait = (milliseconds) => new Promise((resolve) => {
+    const cleanup = () => controller.signal.removeEventListener('abort', abort);
+    const timeout = window.setTimeout(() => {
+      cleanup();
+      resolve();
+    }, milliseconds);
+    const abort = () => {
+      window.clearTimeout(timeout);
+      cleanup();
+      resolve();
+    };
+    controller.signal.addEventListener('abort', abort, { once: true });
+  });
+
+  const connect = async () => {
+    while (!controller.signal.aborted) {
+      try {
+        let token = readDemoValue(API_TOKEN_KEY);
+        if (!token) {
+          await apiClient.get('/dashboard');
+          token = readDemoValue(API_TOKEN_KEY);
+        }
+        if (!token) throw new Error('Authentication is required for live updates.');
+
+        const baseUrl = apiClient.defaults.baseURL.replace(/\/+$/, '');
+        const response = await fetch(`${baseUrl}/live-changes`, {
+          headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
+          signal: controller.signal,
+        });
+        if (!response.ok || !response.body) {
+          if (response.status === 401) {
+            await apiClient.get('/dashboard');
+            continue;
           }
-          return null;
-        })
-        .catch(() => null)
-        .finally(() => { autoLoginPromise = null; });
+          throw new Error(`Live updates could not connect (HTTP ${response.status}).`);
+        }
+
+        reconnectDelay = 1000;
+        connectionErrorLogged = false;
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (!controller.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const events = buffer.split(/\r?\n\r?\n/);
+          buffer = events.pop() || '';
+          if (events.some((event) => event.split(/\r?\n/).some((line) => line === 'event: data-changed'))) {
+            notifyDataChanged();
+          }
+        }
+      } catch (error) {
+        if (controller.signal.aborted) break;
+        if (!connectionErrorLogged) {
+          console.error('Live data updates disconnected:', error);
+          connectionErrorLogged = true;
+        }
+        await wait(reconnectDelay);
+        reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+      }
     }
-    const acquiredToken = await autoLoginPromise;
-    if (acquiredToken) token = acquiredToken;
-  }
+  };
+
+  connect();
+  return () => controller.abort();
+}
+
+apiClient.interceptors.request.use((config) => {
+  const token = readDemoValue(API_TOKEN_KEY);
   if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;
 });
 
 apiClient.interceptors.response.use(
-  (response) => response,
-  async (error) => {
-    const originalRequest = error.config;
-    if (
-      error.response?.status === 401 &&
-      originalRequest &&
-      !originalRequest._retry &&
-      !publicAuthRoutes.some((route) => originalRequest.url?.includes(route)) &&
-      typeof window !== 'undefined'
-    ) {
-      originalRequest._retry = true;
+  (response) => {
+    if (['post', 'put', 'patch', 'delete'].includes(String(response.config?.method || '').toLowerCase())) {
+      notifyDataChanged();
+    }
+    return response;
+  },
+  (error) => {
+    const isPublicAuthRoute = publicAuthRoutes.some((route) => error.config?.url?.includes(route));
+    if (error.response?.status === 401 && !isPublicAuthRoute && typeof window !== 'undefined') {
       removeDemoValue(API_TOKEN_KEY);
-      try {
-        const loginRes = await axios.post(
-          `${process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:5001/api'}/auth/login`,
-          { email: 'admin@nanospace.in', password: 'nanospace123' }
-        );
-        const newToken = loginRes.data?.data?.token || loginRes.data?.token;
-        if (newToken) {
-          writeDemoValue(API_TOKEN_KEY, newToken);
-          originalRequest.headers.Authorization = `Bearer ${newToken}`;
-          return apiClient(originalRequest);
-        }
-      } catch (loginErr) {
-        console.error('Silent auto-login failed:', loginErr);
-      }
+      window.dispatchEvent(new Event(AUTH_SESSION_EXPIRED_EVENT));
     }
     return Promise.reject(error);
   }
@@ -212,15 +260,26 @@ export const api = {
       const payload = {
         name: body.name,
         description: body.description || null,
+        hsnSac: body.hsnSac || null,
         rate: Number(body.rate) || 0,
         unit: body.unit || 'month',
         taxPercent: Number(body.taxPercent || body.tax) || 0,
         productType: body.productType || 'WORKSPACE',
         sellable: body.sellable !== false,
+        trackInventory: body.trackInventory === true,
+        branchId: body.branchId || body.branch_id,
       };
       return post(endpoints.inventory.create, payload);
     },
     update: (id, body) => patch(endpoints.inventory.update(id), body),
+  },
+  otherServices: {
+    list: (params) => get(endpoints.otherServices.list, params),
+    create: (body) => post(endpoints.otherServices.create, body),
+    update: (id, body) => patch(endpoints.otherServices.update(id), body),
+    remove: (id) => remove(endpoints.otherServices.remove(id)),
+    createContactUnlockOrder: (id) => post(endpoints.otherServices.contactUnlockOrder(id), {}),
+    verifyContactUnlock: (id, body) => post(endpoints.otherServices.verifyContactUnlock(id), body),
   },
   workspaces: {
     list: (params) => get(endpoints.workspaces.list, params),
@@ -276,9 +335,9 @@ export const api = {
       let inventoryItemId = body.inventoryItemId || body.itemId;
       if (inventoryItemId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(inventoryItemId)) {
         try {
-          const invRes = await apiClient.get(endpoints.inventory.list);
+          const invRes = await apiClient.get(endpoints.inventory.list, { params: branchId ? { branchId } : {} });
           const invList = getApiCollection(invRes.data);
-          const matched = invList.find((i) => i.name && body.itemName && i.name.toLowerCase().includes(body.itemName.toLowerCase())) || invList[0];
+          const matched = invList.find((i) => i.name && body.itemName && i.name.toLowerCase().includes(body.itemName.toLowerCase()));
           inventoryItemId = matched ? matched.id : undefined;
         } catch (_) {
           inventoryItemId = undefined;
@@ -289,7 +348,7 @@ export const api = {
       let parkingItemId = body.parkingItemId;
       if (parkingItemId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(parkingItemId)) {
         try {
-          const inventoryResponse = await apiClient.get(endpoints.inventory.list);
+          const inventoryResponse = await apiClient.get(endpoints.inventory.list, { params: branchId ? { branchId } : {} });
           const inventoryList = getApiCollection(inventoryResponse.data);
           parkingItemId = inventoryList.find((entry) => /parking/i.test(entry.name || ''))?.id;
         } catch (error) {
@@ -332,6 +391,16 @@ export const api = {
   },
   quotations: {
     list: (params) => get(endpoints.quotations.list, params),
+    getDefaults: async (branch) => {
+      const branchId = await resolveBranchId(branch);
+      if (!branchId) throw new Error('Select a valid branch for quotation defaults.');
+      return get(endpoints.quotations.defaults, { branchId });
+    },
+    saveDefaults: async (branch, body) => {
+      const branchId = await resolveBranchId(branch);
+      if (!branchId) throw new Error('Select a valid branch for quotation defaults.');
+      return patch(endpoints.quotations.defaults, { branchId, ...body });
+    },
     pdf: (id) => get(endpoints.quotations.pdf(id), undefined, { responseType: 'blob' }),
     create: async (body) => {
       const branchId = await resolveBranchId(body.branchId || body.branch);
@@ -346,19 +415,29 @@ export const api = {
 
       let invList = [];
       try {
-        const invRes = await apiClient.get(endpoints.inventory.list);
+        const invRes = await apiClient.get(endpoints.inventory.list, { params: { branchId } });
         invList = getApiCollection(invRes.data);
-      } catch (_) {}
+      } catch (error) {
+        console.error('Could not load branch inventory for quotation items:', error);
+        throw new Error('Branch inventory could not be loaded for this quotation.');
+      }
 
-      const items = (body.items || []).map((item, idx) => {
+      const items = (body.items || []).map((item) => {
         let itemId = item.inventoryItemId || item.id || item.itemId;
         if (!itemId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(itemId)) {
-          const fallback = invList[idx % Math.max(1, invList.length)] || invList[0];
-          itemId = fallback ? fallback.id : itemId;
+          const matched = invList.find((inventoryItem) =>
+            inventoryItem.name && item.name &&
+            inventoryItem.name.toLowerCase() === String(item.name).toLowerCase()
+          );
+          itemId = matched?.id;
         }
+        if (!itemId) throw new Error(`Quotation item "${item.name || 'unknown'}" is unavailable in this branch.`);
         return {
           inventoryItemId: itemId,
-          quantity: Math.max(1, Math.round(Number(item.quantity || item.qty) || 1)),
+          quantity: Number(item.quantity ?? item.qty),
+          name: item.name,
+          description: item.description,
+          unitRate: item.unitRate ?? item.rate,
         };
       });
 
@@ -374,7 +453,7 @@ export const api = {
         referenceNumber: body.referenceNumber || undefined,
         subject: body.subject || undefined,
         paymentTerms: body.paymentTerms || undefined,
-        termsAndConditions: body.termsAndConditions || undefined,
+        termsAndConditions: body.termsAndConditions === undefined ? undefined : body.termsAndConditions,
       };
       return post(endpoints.quotations.create, payload);
     },
@@ -426,11 +505,31 @@ export const api = {
   },
   agreements: {
     list: (params) => get(endpoints.agreements.list, params),
+    getDefaults: (branchId) => get(endpoints.agreements.defaults, { branchId }),
+    saveDefaults: (branchId, body) => patch(endpoints.agreements.defaults, { branchId, ...body }),
     detail: (id) => get(endpoints.agreements.detail(id)),
-    create: (body) => post(endpoints.agreements.create, body),
+    create: async (body) => {
+      const branchId = await resolveBranchId(body.branchId || body.branch);
+      if (!branchId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(branchId))) {
+        throw new Error('Select a valid branch for this agreement.');
+      }
+      if (!body.customerId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(body.customerId))) {
+        throw new Error('Select a valid customer record for this agreement.');
+      }
+      return post(endpoints.agreements.create, { ...body, branchId });
+    },
     update: (id, body) => patch(endpoints.agreements.update(id), body),
     updateStatus: (id, status) => patch(endpoints.agreements.status(id), { status }),
-    pdf: (id, config) => get(endpoints.agreements.pdf(id), undefined, config),
+    sendInvitation: (id) => post(endpoints.agreements.invitation(id), {}),
+    accept: (id, formData) => post(endpoints.agreements.accept(id), formData),
+    pdf: (id, config = {}) => get(endpoints.agreements.pdf(id), undefined, { responseType: 'blob', ...config }),
+    attachments: (id) => get(endpoints.agreements.attachments(id)),
+    attachment: (id, attachmentId) => get(endpoints.agreements.attachment(id, attachmentId), undefined, { responseType: 'blob' }),
+  },
+  agreementSigning: {
+    detail: (token) => get(endpoints.agreementSigning.detail(token)),
+    accept: (token, formData) => post(endpoints.agreementSigning.accept(token), formData),
+    pdf: (token) => get(endpoints.agreementSigning.pdf(token), undefined, { responseType: 'blob' }),
   },
   payments: {
     list: (params) => get(endpoints.payments.list, params),
@@ -449,6 +548,7 @@ export const api = {
     create: (body) => post(endpoints.invoices.create, body),
     update: (id, body) => patch(endpoints.invoices.update(id), body),
     pdf: (id, config) => get(endpoints.invoices.pdf(id), undefined, config),
+    sendEmail: (id) => post(endpoints.invoices.email(id), {}),
   },
   expenses: {
     list: (params) => get(endpoints.expenses.list, params),
@@ -638,7 +738,9 @@ export function normalizeInventoryItem(item) {
     ...item,
     id,
     rate: Number(rate),
+    taxPercent: Number(item.taxPercent ?? item.tax_percent ?? 0),
     unit,
+    type: item.type || item.productType || item.product_type || 'Service',
     status: normalizedStatus === 'active' ? 'Active' : normalizedStatus === 'inactive' ? 'Inactive' : String(status),
   };
 }
