@@ -26,6 +26,7 @@ app.post('/api/auth/signup',rateLimit({windowMs:15*60*1000,limit:5,standardHeade
 app.use('/api/auth/forgot-password',rateLimit({windowMs:15*60*1000,limit:5,standardHeaders:true,legacyHeaders:false}));
 app.use('/api/auth/reset-password',rateLimit({windowMs:15*60*1000,limit:10,standardHeaders:true,legacyHeaders:false}));
 app.get('/api/health',(req,res)=>res.json({status:'ok',service:'nanospace-api',timestamp:new Date().toISOString()}));
+app.use('/api/public',require('./routes/publicSettings.routes'));
 app.use('/api/auth',require('./routes/auth.routes'));
 app.use('/api/agreement-signing',rateLimit({
  windowMs:15*60*1000,
@@ -33,6 +34,12 @@ app.use('/api/agreement-signing',rateLimit({
  standardHeaders:true,
  legacyHeaders:false,
 }),require('./routes/agreementSigning.routes'));
+app.use('/api/visitor-approval',rateLimit({
+ windowMs:15*60*1000,
+ limit:30,
+ standardHeaders:true,
+ legacyHeaders:false,
+}),require('./routes/visitorApproval.routes'));
 app.use('/api',authenticate);
 app.get('/api/live-changes',(req,res)=>{
  if(req.app.get('liveChangesAvailable')===false||!liveChanges.isConnected()){
@@ -62,6 +69,7 @@ app.use('/api/backups',require('./routes/backups.routes'));
 app.use('/api/branches',require('./routes/branches.routes'));
 app.use('/api/users',require('./routes/users.routes'));
 app.use('/api/customers',require('./routes/customers.routes'));
+app.use('/api/visitors',require('./routes/visitors.routes'));
 app.use('/api/inventory',require('./routes/inventory.routes'));
 app.use('/api/other-services',require('./routes/otherServices.routes'));
 app.use('/api/workspaces',require('./routes/workspaces.routes'));

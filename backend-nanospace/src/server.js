@@ -10,6 +10,8 @@ const {start:startLiveChangeListener}=require('./utils/liveChanges');
 const ensureBranchInventorySchema=require('./db/ensureBranchInventorySchema');
 const ensureAgreementItemsSchema=require('./db/ensureAgreementItemsSchema');
 const ensureOtherServiceContactUnlocksSchema=require('./db/ensureOtherServiceContactUnlocksSchema');
+const ensureServiceCategoriesSchema=require('./db/ensureServiceCategoriesSchema');
+const ensureVisitorLogsSchema=require('./db/ensureVisitorLogsSchema');
 const usesPooledDatabaseUrl=/-pooler(?:\.|$)/i.test(new URL(process.env.DATABASE_URL).hostname);
 const hasDirectDatabaseUrl=Boolean(process.env.DATABASE_URL_UNPOOLED);
 const liveChangePool=hasDirectDatabaseUrl?new Pool({
@@ -31,6 +33,8 @@ async function start(){
  await ensureBranchInventorySchema(pool);
  await ensureAgreementItemsSchema(pool);
  await ensureOtherServiceContactUnlocksSchema(pool);
+ await ensureServiceCategoriesSchema(pool);
+ await ensureVisitorLogsSchema(pool);
  server=app.listen(port,()=>console.log(`NanoSpace API listening on port ${port}`));
  startRazorpayBookingCleanup();
  stopDailyBackupScheduler=startDailyBackupScheduler(pool);

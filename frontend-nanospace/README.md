@@ -38,8 +38,16 @@ npm run lint
 npm run build
 ```
 
+## Install as a mobile app
+- Deploy the app over HTTPS; service workers and browser installation are only available on secure origins (localhost is allowed for development).
+- On Android/Chrome, open the app URL and use the **Install NanoSpace** prompt or Chrome's **Install app** / **Add to Home screen** menu.
+- On iPhone or iPad, open the app URL in the browser, tap **Add to Home Screen**, then use **Add** in the share sheet.
+- The installed app opens in standalone display mode. Its service worker caches static assets and shows an offline message if a page cannot load; it does not cache API or account data.
+
 ## Demo credentials
 Password for every account: `Nano@123`
+- The sign-in page shows a **Try the Demo** button by default. Super Admins can turn it on or off from **Settings → Login demo access**. In API-connected builds, this visibility setting is shared through the organization settings API; demo-only builds store it in the current browser.
+- The button opens the Super Admin sample workspace with local sample data and never uses the production API or its credentials. Demo mode is isolated to the current tab and ends when the user signs out.
 - `superadmin@nanospace.in`
 - `branchadmin@nanospace.in`
 - `reception@nanospace.in`

@@ -767,6 +767,132 @@ async function sendInvoiceEmail({ email, customerName, invoiceNumber, invoiceDat
   });
 }
 
+async function sendVisitorApprovalEmail({
+  email,
+  customerName,
+  visitorName,
+  visitorCompany,
+  visitorPhone,
+  visitReason,
+  branchName,
+  visitAt,
+  approvalUrl,
+  expiresAt,
+}) {
+  const transport = getTransporter();
+  if (transport.isMock) {
+    throw new Error('SMTP is not configured. Set SMTP_USER and SMTP_PASS to send visitor approval requests.');
+  }
+
+  const user = (process.env.SMTP_USER || '').trim();
+  const fromAddress = process.env.EMAIL_FROM || `"NanoSpace Co-Working" <${user}>`;
+  const safe = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  }[character]));
+
+  return transport.sendMail({
+    from: fromAddress,
+    to: email,
+    subject: `Visitor approval required for ${visitorName}`,
+    text: [
+      `Hello ${customerName || 'NanoSpace Customer'},`,
+      '',
+      `${visitorName} is requesting to visit your cabin at NanoSpace.`,
+      `Purpose: ${visitReason}`,
+      ...(visitorCompany ? [`Company: ${visitorCompany}`] : []),
+      `Visitor phone: ${visitorPhone}`,
+      `Branch: ${branchName}`,
+      `Visit time: ${visitAt}`,
+      '',
+      `Review this request and accept or decline: ${approvalUrl}`,
+      `This link expires on ${expiresAt}. The visitor must not be admitted unless you approve.`,
+      '',
+      'Regards,',
+      'NanoSpace Co-Working',
+    ].join('\n'),
+    html: `
+      <div style="font-family:Arial,sans-serif;max-width:620px;margin:24px auto;color:#1c2b3d">
+        <div style="padding:24px;background:#18304e;color:#fff;border-radius:12px 12px 0 0">
+          <div style="font-size:12px;letter-spacing:1px">NANOSPACE CO-WORKING</div>
+          <h1 style="font-size:22px;margin:12px 0 0">Visitor approval required</h1>
+        </div>
+        <div style="padding:24px;border:1px solid #d7e0eb;border-top:0;border-radius:0 0 12px 12px">
+          <p>Hello ${safe(customerName || 'NanoSpace Customer')},</p>
+          <p>A visitor is requesting access to your cabin. Review the details below and choose whether to approve entry.</p>
+          <table style="width:100%;border-collapse:collapse;background:#f4f7fb">
+            <tr><td style="padding:10px">Visitor</td><td style="padding:10px;text-align:right"><strong>${safe(visitorName)}</strong></td></tr>
+            ${visitorCompany ? `<tr><td style="padding:10px">Company</td><td style="padding:10px;text-align:right">${safe(visitorCompany)}</td></tr>` : ''}
+            <tr><td style="padding:10px">Phone</td><td style="padding:10px;text-align:right">${safe(visitorPhone)}</td></tr>
+            <tr><td style="padding:10px">Purpose</td><td style="padding:10px;text-align:right">${safe(visitReason)}</td></tr>
+            <tr><td style="padding:10px">Branch</td><td style="padding:10px;text-align:right">${safe(branchName)}</td></tr>
+            <tr><td style="padding:10px">Visit time</td><td style="padding:10px;text-align:right">${safe(visitAt)}</td></tr>
+          </table>
+          <p style="margin:24px 0;text-align:center">
+            <a href="${safe(approvalUrl)}" style="display:inline-block;padding:13px 22px;border-radius:8px;background:#1c748e;color:#fff;text-decoration:none;font-weight:bold">Review and respond</a>
+          </p>
+          <p style="font-size:13px;color:#64748b">The secure link expires ${safe(expiresAt)}. The visitor is not approved to enter until you accept this request.</p>
+        </div>
+      </div>
+    `,
+  });
+}
+
+async function sendVisitorSiteVisitEmail({ email, visitorName, branchName, visitAt, registrationUrl }) {
+  const transport = getTransporter();
+  if (transport.isMock) {
+    throw new Error('SMTP is not configured. Set SMTP_USER and SMTP_PASS to send visitor emails.');
+  }
+
+  const user = (process.env.SMTP_USER || '').trim();
+  const fromAddress = process.env.EMAIL_FROM || `"NanoSpace Co-Working" <${user}>`;
+  const safe = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  }[character]));
+
+  return transport.sendMail({
+    from: fromAddress,
+    to: email,
+    subject: 'Thank you for visiting NanoSpace',
+    text: [
+      `Hello ${visitorName},`,
+      '',
+      `Thank you for visiting NanoSpace${branchName ? ` at ${branchName}` : ''}${visitAt ? ` on ${visitAt}` : ''}.`,
+      'If you are interested in becoming a NanoSpace client, you can register here:',
+      registrationUrl,
+      '',
+      'We look forward to welcoming you.',
+      'Regards,',
+      'NanoSpace Co-Working',
+    ].join('\n'),
+    html: `
+      <div style="font-family:Arial,sans-serif;max-width:620px;margin:24px auto;color:#1c2b3d">
+        <div style="padding:24px;background:#18304e;color:#fff;border-radius:12px 12px 0 0">
+          <div style="font-size:12px;letter-spacing:1px">NANOSPACE CO-WORKING</div>
+          <h1 style="font-size:22px;margin:12px 0 0">Thank you for visiting</h1>
+        </div>
+        <div style="padding:24px;border:1px solid #d7e0eb;border-top:0;border-radius:0 0 12px 12px">
+          <p>Hello ${safe(visitorName)},</p>
+          <p>Thank you for visiting NanoSpace${branchName ? ` at <strong>${safe(branchName)}</strong>` : ''}${visitAt ? ` on ${safe(visitAt)}` : ''}. We hope you enjoyed your visit.</p>
+          <p>If you are interested in becoming a NanoSpace client, you can register using the link below.</p>
+          <p style="margin:24px 0;text-align:center">
+            <a href="${safe(registrationUrl)}" style="display:inline-block;padding:13px 22px;border-radius:8px;background:#1c748e;color:#fff;text-decoration:none;font-weight:bold">Client registration</a>
+          </p>
+          <p style="font-size:13px;color:#64748b">We look forward to welcoming you.</p>
+          <p>Regards,<br />NanoSpace Co-Working</p>
+        </div>
+      </div>
+    `,
+  });
+}
+
 module.exports = {
   sendOtpEmail,
   sendPasswordResetEmail,
@@ -777,5 +903,7 @@ module.exports = {
   sendCustomerPaymentEmail,
   sendQuotationEmail,
   sendAgreementInvitationEmail,
+  sendVisitorApprovalEmail,
+  sendVisitorSiteVisitEmail,
   sendInvoiceEmail,
 };

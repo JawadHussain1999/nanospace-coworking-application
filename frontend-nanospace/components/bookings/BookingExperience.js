@@ -83,8 +83,8 @@ export default function BookingExperience({ user }) {
   const [seat, setSeat] = useState(null);
   const [startTime, setStartTime] = useState('09:00');
   const [completedBooking, setCompletedBooking] = useState(null);
-  const [quantity, setQuantity] = useState(1);
-  const [seatCount, setSeatCount] = useState(1);
+  const [quantityInput, setQuantityInput] = useState('1');
+  const [seatCountInput, setSeatCountInput] = useState('1');
   const [advanceAmount, setAdvanceAmount] = useState(0);
   const [advanceEdited, setAdvanceEdited] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState('CASH');
@@ -267,6 +267,8 @@ export default function BookingExperience({ user }) {
   const selectedBookingCategory = activeCategory.key || category;
   const items = activeCategory.items || [];
   const item = items.find(i => i.id === values.itemId) || items[0] || bookableInventory[0];
+  const quantity = Math.max(1, Number(quantityInput) || 1);
+  const seatCount = Math.max(1, Number(seatCountInput) || 1);
   const planSeatCount = getPlanSeatCount(item);
   const bookingSeatCount = planSeatCount || seatCount;
 
@@ -310,8 +312,8 @@ export default function BookingExperience({ user }) {
 
   const changeCategory = nextCategory => {
     setCategory(nextCategory);
-    setSeatCount(1);
-    setQuantity(1);
+    setSeatCountInput('1');
+    setQuantityInput('1');
     const targetCat = availableCategories.find(c => c.key === nextCategory);
     if (targetCat && targetCat.items.length > 0) {
       setValue('itemId', targetCat.items[0].id, { shouldValidate: true });
@@ -617,7 +619,7 @@ export default function BookingExperience({ user }) {
             <span>{completedBooking.status === 'REQUESTED'
               ? 'Payment is not automatically detected. Wait for staff to confirm your booking.'
               : 'Payment can be collected or recorded separately.'}</span>
-            <Button color="primary" className="btn-primary-custom" onClick={() => { setCompletedBooking(null);             setSeat(null); setStartTime('09:00'); setQuantity(1); setSeatCount(1); setIncludeParking(false); setShowAvailability(false); setActiveStep(1); reset({ branch: defaultBranch, date: today, duration: '1', customerId: isCustomer ? user.customerId || user.id || '' : '', customerName: isCustomer ? user.name || '' : '', email: isCustomer ? user.email || '' : '', phone: isCustomer ? user.phone || '' : '', itemId: '', notes: '' }); setCategory('office'); }}>
+            <Button color="primary" className="btn-primary-custom" onClick={() => { setCompletedBooking(null);             setSeat(null); setStartTime('09:00'); setQuantityInput('1'); setSeatCountInput('1'); setIncludeParking(false); setShowAvailability(false); setActiveStep(1); reset({ branch: defaultBranch, date: today, duration: '1', customerId: isCustomer ? user.customerId || user.id || '' : '', customerName: isCustomer ? user.name || '' : '', email: isCustomer ? user.email || '' : '', phone: isCustomer ? user.phone || '' : '', itemId: '', notes: '' }); setCategory('office'); }}>
               Create another booking <FiArrowRight className="ms-2" />
             </Button>
           </div>
@@ -884,10 +886,9 @@ export default function BookingExperience({ user }) {
                           <Input
                             type="number"
                             min="1"
-                            max="99"
-                            value={quantity}
+                            value={quantityInput}
                             onChange={(event) => {
-                              setQuantity(Math.max(1, Number(event.target.value) || 1));
+                              setQuantityInput(event.target.value);
                               resetScheduleSelection();
                             }}
                           />
@@ -907,10 +908,9 @@ export default function BookingExperience({ user }) {
                               id="booking-seat-count"
                               type="number"
                               min="1"
-                              max="99"
-                              value={seatCount}
+                              value={seatCountInput}
                               onChange={(event) => {
-                                setSeatCount(Math.max(1, Math.min(99, Number(event.target.value) || 1)));
+                                setSeatCountInput(event.target.value);
                                 resetScheduleSelection();
                               }}
                             />
@@ -984,7 +984,7 @@ export default function BookingExperience({ user }) {
                         return;
                       }
                       setSeat(s);
-                      if (isExclusiveWorkspace(s)) setSeatCount(requestedSeats);
+                      if (isExclusiveWorkspace(s)) setSeatCountInput(String(requestedSeats));
                       if (s.branch && canChooseBranch) setValue('branch', s.branch);
                     }}
                   />

@@ -3,7 +3,7 @@ import Head from 'next/head';
 import Link from 'next/link';
 import Image from 'next/image';
 import { Alert, Button, Form, FormGroup, Input, Label, Spinner } from 'reactstrap';
-import { FiArrowRight, FiBriefcase, FiLock, FiMail, FiMapPin, FiPhone, FiShield, FiUser, FiZap } from 'react-icons/fi';
+import { FiArrowRight, FiBriefcase, FiEye, FiEyeOff, FiLock, FiMail, FiMapPin, FiPhone, FiShield, FiUser, FiZap } from 'react-icons/fi';
 import { api, getApiCollection, getApiErrorMessage } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import ConnectedNetwork from '../components/layout/ConnectedNetwork';
@@ -25,6 +25,8 @@ export default function SignupPage() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [busy, setBusy] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -189,7 +191,16 @@ export default function SignupPage() {
                   <Label for="signup-password" className="input-label">Password</Label>
                   <div className="input-field-wrapper">
                     <span className="input-icon"><FiLock /></span>
-                    <Input id="signup-password" name="password" type="password" value={form.password} onChange={updateField} required maxLength={72} autoComplete="new-password" placeholder="Enter a password" className="custom-login-input" />
+                    <Input id="signup-password" name="password" type={showPassword ? 'text' : 'password'} value={form.password} onChange={updateField} required maxLength={72} autoComplete="new-password" placeholder="Enter a password" className="custom-login-input has-toggle" />
+                    <button
+                      type="button"
+                      className="password-toggle-btn"
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      aria-pressed={showPassword}
+                      onClick={() => setShowPassword((visible) => !visible)}
+                    >
+                      {showPassword ? <FiEyeOff /> : <FiEye />}
+                    </button>
                   </div>
                   <PasswordStrengthHint password={form.password} />
                 </FormGroup>
@@ -197,7 +208,16 @@ export default function SignupPage() {
                   <Label for="signup-confirm-password" className="input-label">Confirm password</Label>
                   <div className="input-field-wrapper">
                     <span className="input-icon"><FiLock /></span>
-                    <Input id="signup-confirm-password" name="confirmPassword" type="password" value={form.confirmPassword} onChange={updateField} required maxLength={72} autoComplete="new-password" placeholder="Enter your password again" className="custom-login-input" />
+                    <Input id="signup-confirm-password" name="confirmPassword" type={showConfirmPassword ? 'text' : 'password'} value={form.confirmPassword} onChange={updateField} required maxLength={72} autoComplete="new-password" placeholder="Enter your password again" className="custom-login-input has-toggle" />
+                    <button
+                      type="button"
+                      className="password-toggle-btn"
+                      aria-label={showConfirmPassword ? 'Hide confirmation password' : 'Show confirmation password'}
+                      aria-pressed={showConfirmPassword}
+                      onClick={() => setShowConfirmPassword((visible) => !visible)}
+                    >
+                      {showConfirmPassword ? <FiEyeOff /> : <FiEye />}
+                    </button>
                   </div>
                 </FormGroup>
                 <div className="signup-form-actions">

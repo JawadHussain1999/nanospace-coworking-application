@@ -9,7 +9,7 @@ export const ROLE_LABELS = {
 const menus = {
   super_admin: [
     { label: 'Overview', icon: 'dashboard', items: [{ label: 'Dashboard', path: '/dashboard' }, { label: 'Analytics', path: '/analytics' }] },
-    { label: 'Sales', icon: 'sales', items: [{ label: 'Quotations', path: '/quotations' }, { label: 'Bookings', path: '/bookings' }, { label: 'In-person booking', path: '/in-person-booking' }, { label: 'Agreements', path: '/agreements' }, { label: 'Documents', path: '/documents' }] },
+    { label: 'Sales', icon: 'sales', items: [{ label: 'Quotations', path: '/quotations' }, { label: 'Visitors', path: '/visitors' }, { label: 'Bookings', path: '/bookings' }, { label: 'In-person booking', path: '/in-person-booking' }, { label: 'Agreements', path: '/agreements' }, { label: 'Documents', path: '/documents' }] },
     { label: 'Customers', icon: 'customers', items: [{ label: 'All Customers', path: '/customers' }, { label: 'Complaints', path: '/complaints' }] },
     { label: 'Workspace', icon: 'workspace', items: [{ label: 'Branches', path: '/branches' }, { label: 'Floor Studio', path: '/workspace' }, { label: 'Inventory', path: '/inventory' }] },
     { label: 'People', icon: 'people', items: [{ label: 'Employees', path: '/employees' }, { label: 'Attendance', path: '/attendance' }, { label: 'Leave Management', path: '/leave' }, { label: 'Payroll', path: '/payroll' }] },
@@ -20,7 +20,7 @@ const menus = {
   ],
   branch_admin: [
     { label: 'Overview', icon: 'dashboard', items: [{ label: 'Dashboard', path: '/dashboard' }] },
-    { label: 'Sales', icon: 'sales', items: [{ label: 'Quotations', path: '/quotations' }, { label: 'Bookings', path: '/bookings' }, { label: 'In-person booking', path: '/in-person-booking' }, { label: 'Agreements', path: '/agreements' }, { label: 'Documents', path: '/documents' }] },
+    { label: 'Sales', icon: 'sales', items: [{ label: 'Quotations', path: '/quotations' }, { label: 'Visitors', path: '/visitors' }, { label: 'Bookings', path: '/bookings' }, { label: 'In-person booking', path: '/in-person-booking' }, { label: 'Agreements', path: '/agreements' }, { label: 'Documents', path: '/documents' }] },
     { label: 'Customers', icon: 'customers', items: [{ label: 'Customers', path: '/customers' }, { label: 'Complaints', path: '/complaints' }] },
     { label: 'Workspace', icon: 'workspace', items: [{ label: 'Floor Studio', path: '/workspace' }, { label: 'Inventory', path: '/inventory' }] },
     { label: 'People', icon: 'people', items: [{ label: 'Employees', path: '/employees' }, { label: 'Attendance', path: '/attendance' }, { label: 'Leave Management', path: '/leave' }] },
@@ -31,7 +31,7 @@ const menus = {
   ],
   reception_admin: [
     { label: 'My Workspace', icon: 'dashboard', items: [{ label: 'Dashboard', path: '/dashboard' }, { label: 'Attendance', path: '/attendance' }, { label: 'Leave Management', path: '/leave' }, { label: 'My Payroll', path: '/payroll' }, { label: 'My Documents', path: '/documents' }] },
-    { label: 'Front Desk', icon: 'sales', items: [{ label: 'In-person booking', path: '/in-person-booking' }] },
+    { label: 'Front Desk', icon: 'sales', items: [{ label: 'In-person booking', path: '/in-person-booking' }, { label: 'Visitors', path: '/visitors' }] },
     { label: 'Other Services', icon: 'services', items: [{ label: 'Service Directory', path: '/other-services' }] }
   ],
   employee: [

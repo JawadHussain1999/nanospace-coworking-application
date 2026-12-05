@@ -4,7 +4,7 @@ const ah = require('../utils/asyncHandler');
 const { allowRoles } = require('../middleware/auth');
 
 router.get('/', ah(async (req, res) => {
-  const result = await pool.query("SELECT data FROM settings WHERE branch_id IS NULL AND settings_key='organization' LIMIT 1");
+  const result = await pool.query("SELECT data FROM settings WHERE branch_id IS NULL AND settings_key='organization' ORDER BY updated_at DESC, id DESC LIMIT 1");
   if (!result.rowCount) {
     return res.json({
       data: {
@@ -26,11 +26,22 @@ router.get('/', ah(async (req, res) => {
 router.patch('/', allowRoles('SUPER_ADMIN'), ah(async (req, res) => {
   const body = req.body;
   const result = await pool.query(
-    `INSERT INTO settings(branch_id, settings_key, data, updated_by)
-     VALUES(NULL, 'organization', $1::jsonb, $2)
-     ON CONFLICT(branch_id) DO UPDATE
-     SET data=EXCLUDED.data, updated_by=EXCLUDED.updated_by, updated_at=NOW()
-     RETURNING data`,
+    `WITH updated AS (
+       UPDATE settings
+       SET data=$1::jsonb, updated_by=$2, updated_at=NOW()
+       WHERE branch_id IS NULL AND settings_key='organization'
+       RETURNING data
+     ),
+     inserted AS (
+       INSERT INTO settings(branch_id, settings_key, data, updated_by)
+       SELECT NULL, 'organization', $1::jsonb, $2
+       WHERE NOT EXISTS (SELECT 1 FROM updated)
+       RETURNING data
+     )
+     SELECT data FROM updated
+     UNION ALL
+     SELECT data FROM inserted
+     LIMIT 1`,
     [JSON.stringify(body), req.user.id]
   );
   res.json({ data: result.rows[0].data });

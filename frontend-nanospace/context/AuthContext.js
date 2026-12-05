@@ -4,7 +4,7 @@ import { useAppDispatch, useAppSelector } from '../store/hooks';
 import { logout as logoutAction, setReady, setUser } from '../store/slices/authSlice';
 import { updateUserAccount } from '../store/slices/userAccountsSlice';
 import { readDemoValue, writeDemoValue, removeDemoValue } from '../services/demoStorage';
-import { API_TOKEN_KEY, AUTH_SESSION_EXPIRED_EVENT, api, getApiErrorMessage, getApiPayload, isApiEnabled, normalizeApiUser } from '../services/api';
+import { API_TOKEN_KEY, AUTH_SESSION_EXPIRED_EVENT, DEMO_MODE_SESSION_KEY, api, getApiErrorMessage, getApiPayload, isApiEnabled, normalizeApiUser } from '../services/api';
 
 // Compatibility adapter so existing UI components can keep using useAuth while Redux owns global auth state.
 export function AuthProvider({ children }) {
@@ -44,9 +44,19 @@ export function AuthProvider({ children }) {
       const saved = readDemoValue('nanospace_demo_user');
       if (saved) {
         const storedUser = JSON.parse(saved);
-        const account = userAccounts.find((item) => item.email === storedUser.email && item.status === 'Active');
+        const isIsolatedDemo = storedUser.isDemo === true ||
+          window.sessionStorage.getItem(DEMO_MODE_SESSION_KEY) === 'true';
+        const account = isIsolatedDemo
+          ? DEMO_USERS.find((item) => item.email === storedUser.email)
+          : userAccounts.find((item) => item.email === storedUser.email && item.status === 'Active');
         if (account) {
-          dispatch(setUser({ email: account.email, name: account.name, role: account.role, branch: account.branch === 'All branches' ? null : account.branch }));
+          dispatch(setUser({
+            email: account.email,
+            name: isIsolatedDemo ? 'Demo Account' : account.name,
+            role: account.role,
+            branch: account.branch === 'All branches' ? null : account.branch,
+            ...(isIsolatedDemo ? { isDemo: true } : {}),
+          }));
         } else {
           removeDemoValue('nanospace_demo_user');
           dispatch(logoutAction());
@@ -68,6 +78,34 @@ export function useAuth() {
   const { user, ready } = useAppSelector((state) => state.auth);
   const userAccounts = useAppSelector((state) => state.userAccounts);
   const login = async (email, password, options = {}) => {
+    if (options.mode === 'demo') {
+      const demoAccount = DEMO_USERS.find((account) =>
+        account.email.toLowerCase() === email.trim().toLowerCase() &&
+        account.password === password
+      );
+      if (!demoAccount) return { ok: false, message: 'The interactive demo account is not available.' };
+      const safeUser = {
+        email: demoAccount.email,
+        name: 'Demo Account',
+        role: demoAccount.role,
+        branch: demoAccount.branch || null,
+        isDemo: true,
+      };
+      try {
+        removeDemoValue(API_TOKEN_KEY);
+        writeDemoValue('nanospace_demo_user', JSON.stringify(safeUser));
+        if (isApiEnabled) {
+          window.sessionStorage.setItem(DEMO_MODE_SESSION_KEY, 'true');
+          return { ok: true, demoModeRestartRequired: true };
+        }
+        dispatch(setUser(safeUser));
+        return { ok: true };
+      } catch (error) {
+        if (isApiEnabled) window.sessionStorage.removeItem(DEMO_MODE_SESSION_KEY);
+        console.error('Could not start the isolated demo session:', error);
+        return { ok: false, message: 'Could not start the demo in this browser.' };
+      }
+    }
     if (isApiEnabled && options.mode !== 'demo') {
       try {
         const payload = getApiPayload(await api.auth.login({ email: email.trim(), password }));
@@ -89,20 +127,11 @@ export function useAuth() {
         };
       }
     }
-    const demoPassword = DEMO_USERS[0].password;
-    const match = userAccounts.find((item) => item.email.toLowerCase() === email.trim().toLowerCase() && item.status === 'Active' && demoPassword === password);
+    const match = userAccounts.find((item) => item.email.toLowerCase() === email.trim().toLowerCase() && item.status === 'Active' && DEMO_USERS[0].password === password);
     if (!match) return { ok: false, message: 'Invalid email or password. Use one of the demo accounts.' };
     const safeUser = { email: match.email, name: match.name, role: match.role, branch: match.branch === 'All branches' ? null : match.branch };
     try {
       writeDemoValue('nanospace_demo_user', JSON.stringify(safeUser));
-      if (isApiEnabled && !readDemoValue(API_TOKEN_KEY)) {
-        try {
-          const apiLogin = await api.auth.login({ email: 'admin@nanospace.in', password: 'nanospace123' });
-          const payload = getApiPayload(apiLogin);
-          const token = payload?.accessToken || payload?.access_token || payload?.token || payload?.jwt;
-          if (token) writeDemoValue(API_TOKEN_KEY, token);
-        } catch (_) {}
-      }
     } catch (error) {
       console.error('Could not save the demo sign-in session:', error);
       return { ok: false, message: 'Could not save your sign-in session in this browser.' };
@@ -207,8 +236,20 @@ export function useAuth() {
   };
 
   const logout = () => {
+    let isDemoSession = false;
+    try {
+      isDemoSession = window.sessionStorage.getItem(DEMO_MODE_SESSION_KEY) === 'true';
+    } catch (error) {
+      console.error('Could not check the local demo mode setting:', error);
+    }
     removeDemoValue('nanospace_demo_user');
     removeDemoValue(API_TOKEN_KEY);
+    if (isDemoSession) {
+      window.sessionStorage.removeItem(DEMO_MODE_SESSION_KEY);
+      window.history.replaceState(null, '', '/');
+      window.location.reload();
+      return;
+    }
     dispatch(logoutAction());
   };
   return { user, ready, login, loginWithOtp, sendOtp, logout, updateProfile };

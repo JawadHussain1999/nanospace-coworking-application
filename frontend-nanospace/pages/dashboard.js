@@ -33,7 +33,7 @@ import BookingChart from "../components/overview/insights/BookingChart";
 import DataTable, { StatusBadge } from "../components/shared/DataTable";
 import UserAvatar from "../components/shared/UserAvatar";
 import { useAuth } from "../context/AuthContext";
-import { BRANCHES } from "../data/mockData";
+import { BRANCHES, branchRevenue, customers as demoCustomers, recentBookings } from "../data/mockData";
 import { ROLE_LABELS } from "../utils/permissions";
 import { getPaymentReminderUrl } from "../utils/paymentReminders";
 import { clockIn, clockOut } from "../store/slices/attendanceSlice";
@@ -183,9 +183,12 @@ export default function DashboardPage() {
   const apiBranchRevenue = Array.isArray(apiSummary?.branches)
     ? apiSummary.branches
     : Array.isArray(apiSummary?.branchRevenue) ? apiSummary.branchRevenue : [];
-  const scopedRevenue = branchScope === "All branches"
-    ? (apiSummary?.revenue ?? apiSummary?.totalRevenue ?? 0)
-    : (apiBranchRevenue.find((entry) => entry.branch === branchScope)?.revenue ?? 0);
+  const demoBranchRevenue = branchRevenue.filter((entry) => branchScope === "All branches" || entry.branch === branchScope);
+  const scopedRevenue = isApiEnabled
+    ? branchScope === "All branches"
+      ? (apiSummary?.revenue ?? apiSummary?.totalRevenue ?? 0)
+      : (apiBranchRevenue.find((entry) => entry.branch === branchScope)?.revenue ?? 0)
+    : demoBranchRevenue.reduce((total, entry) => total + entry.revenue, 0);
   const apiRecent = Array.isArray(apiSummary?.recentBookings)
     ? apiSummary.recentBookings.map((booking) => ({
       ...booking,
@@ -195,6 +198,7 @@ export default function DashboardPage() {
     : [];
   const branchBookings = [
     ...apiRecent,
+    ...(!isApiEnabled ? recentBookings : []),
     ...liveBookings.map((booking) => ({
       id: formatShortBookingId(booking.branch, booking.id),
       customer: booking.customerName,
@@ -206,13 +210,19 @@ export default function DashboardPage() {
     all.findIndex((entry) => entry.id === booking.id) === index &&
     (branchScope === "All branches" || booking.branch === branchScope)
   );
-  const activeBookingCount = apiSummary?.activeBookings ?? apiSummary?.bookingCount ?? apiSummary?.bookings ?? branchBookings.length;
-  const customerCount = apiSummary?.activeCustomers ?? apiSummary?.customerCount ?? apiSummary?.customers ?? 0;
-  const occupancy = apiSummary?.occupancy ?? (apiSummary?.occupancyRate ? `${apiSummary.occupancyRate}%` : "0%");
+  const activeBookingCount = isApiEnabled
+    ? apiSummary?.activeBookings ?? apiSummary?.bookingCount ?? apiSummary?.bookings ?? branchBookings.length
+    : branchBookings.filter((booking) => ["confirmed", "pending"].includes(String(booking.status).toLowerCase())).length;
+  const customerCount = isApiEnabled
+    ? apiSummary?.activeCustomers ?? apiSummary?.customerCount ?? apiSummary?.customers ?? 0
+    : demoCustomers.filter((customer) =>
+      customer.status === "Active" && (branchScope === "All branches" || customer.branch === branchScope)
+    ).length;
+  const occupancy = apiSummary?.occupancy ?? (apiSummary?.occupancyRate ? `${apiSummary.occupancyRate}%` : isApiEnabled ? "0%" : "—");
   const visibleAttentionItems = Array.isArray(apiSummary?.attentionItems)
     ? apiSummary.attentionItems.filter((item) => branchScope === "All branches" || item.branch === branchScope)
     : [];
-  const visibleBranchRevenue = apiBranchRevenue.filter((entry) => branchScope === "All branches" || entry.branch === branchScope);
+  const visibleBranchRevenue = isApiEnabled ? apiBranchRevenue : demoBranchRevenue;
 
   return (
     <AppLayout>

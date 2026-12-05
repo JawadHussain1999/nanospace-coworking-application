@@ -88,9 +88,6 @@ export default function Sidebar({ user, open, onClose }) {
               <span>Active Workspace</span>
             </div>
           </div>
-          <div className="workspace-switch-icon">
-            <FiChevronDown size={14} />
-          </div>
         </div>
 
         <div className="nav-caption-row">

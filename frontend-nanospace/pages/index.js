@@ -27,13 +27,49 @@ import {
   FiClock,
   FiCheckCircle,
   FiSend,
+  FiPlayCircle,
 } from "react-icons/fi";
 import { useAuth } from "../context/AuthContext";
 import { showSuccess, showError } from "../utils/toast";
+import { DEMO_USERS } from "../data/mockData";
+import { api, getApiPayload, isApiEnabled } from "../services/api";
+import { readDemoLoginEnabled } from "../services/demoLoginSettings";
 
 export default function LoginPage() {
   const { user, login, loginWithOtp, sendOtp, ready } = useAuth();
   const router = useRouter();
+  const [demoLoginEnabled, setDemoLoginEnabled] = useState(false);
+  const [demoBusy, setDemoBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const loadDemoSetting = async () => {
+      if (!isApiEnabled) {
+        if (active) setDemoLoginEnabled(readDemoLoginEnabled());
+        return;
+      }
+      try {
+        const settings = getApiPayload(await api.publicSettings.demoLogin());
+        if (active && typeof settings?.enabled === "boolean") {
+          setDemoLoginEnabled(settings.enabled);
+        }
+      } catch (loadError) {
+        console.error("Could not load the public demo login setting:", loadError);
+        if (active) setDemoLoginEnabled(false);
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") loadDemoSetting();
+    };
+    loadDemoSetting();
+    window.addEventListener("focus", loadDemoSetting);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", loadDemoSetting);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, []);
 
   // Authentication mode: 'password' | 'otp'
   const [authMode, setAuthMode] = useState("password");
@@ -108,6 +144,37 @@ export default function LoginPage() {
       }
     } finally {
       setBusy(false);
+    }
+  };
+
+  const startDemo = async () => {
+    const demoAdmin = DEMO_USERS.find((account) => account.role === "super_admin");
+    if (!demoAdmin) {
+      setError("The interactive demo account is not configured.");
+      return;
+    }
+
+    setError("");
+    setInfoMsg("");
+    setBusy(true);
+    setDemoBusy(true);
+    try {
+      const result = await login(demoAdmin.email, demoAdmin.password, { mode: "demo" });
+      if (!result.ok) {
+        setError(result.message);
+        showError(result.message);
+        return;
+      }
+      showSuccess("Welcome to the NanoSpace interactive demo!");
+      if (result.demoModeRestartRequired) {
+        window.history.replaceState(null, "", "/dashboard");
+        window.location.reload();
+        return;
+      }
+      router.push("/dashboard");
+    } finally {
+      setBusy(false);
+      setDemoBusy(false);
     }
   };
 
@@ -682,7 +749,22 @@ export default function LoginPage() {
                 <span>SOC-2 Ready</span>
               </div>
               <div className="login-help">
-                New to NanoSpace? <Link href="/signup">Client registration</Link>
+                <span>New to NanoSpace? <Link href="/signup">Client registration</Link></span>
+                {demoLoginEnabled && !user && (
+                  <div className="login-demo-entry">
+                    <Button
+                      type="button"
+                      color="light"
+                      className="login-demo-btn"
+                      disabled={busy}
+                      onClick={startDemo}
+                    >
+                      {demoBusy ? <Spinner size="sm" /> : <FiPlayCircle size={15} />}
+                      <span>{demoBusy ? "Opening..." : "Try demo"}</span>
+                      {!demoBusy && <FiArrowRight size={14} />}
+                    </Button>
+                  </div>
+                )}
               </div>
             </div>
           </div>

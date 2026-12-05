@@ -16,6 +16,7 @@ import 'react-toastify/dist/ReactToastify.css';
 import '../styles/globals.css';
 import { AuthProvider } from '../context/AuthContext';
 import { ToastContainer } from 'react-toastify';
+import PWAInstallPrompt from '../components/shared/PWAInstallPrompt';
 
 export default function App({ Component, pageProps }) {
   const [store] = useState(makeStore);
@@ -23,10 +24,18 @@ export default function App({ Component, pageProps }) {
     <Provider store={store}>
       <AuthProvider>
         <Head>
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+          <meta name="theme-color" content="#111fc9" />
+          <meta name="mobile-web-app-capable" content="yes" />
+          <meta name="apple-mobile-web-app-capable" content="yes" />
+          <meta name="apple-mobile-web-app-title" content="NanoSpace" />
+          <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+          <link rel="manifest" href="/manifest.json" />
           <link rel="icon" type="image/png" href="/Favicon.png" />
           <link rel="apple-touch-icon" href="/Favicon.png" />
         </Head>
         <AppContent Component={Component} pageProps={pageProps} />
+        <PWAInstallPrompt />
         <ToastContainer
           position="top-right"
           autoClose={3500}

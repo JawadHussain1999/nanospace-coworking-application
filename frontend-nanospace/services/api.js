@@ -1,8 +1,21 @@
 import axios from 'axios';
 import { apiEndpoints as endpoints } from './apiEndpoints';
-import { readDemoValue, writeDemoValue, removeDemoValue } from './demoStorage';
+import { readDemoValue, removeDemoValue } from './demoStorage';
 
-export const isApiEnabled = process.env.NEXT_PUBLIC_API_MODE === 'api';
+export const DEMO_MODE_SESSION_KEY = 'nanospace_demo_mode';
+const apiModeConfigured = process.env.NEXT_PUBLIC_API_MODE === 'api';
+
+export function isDemoSessionActive() {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.sessionStorage.getItem(DEMO_MODE_SESSION_KEY) === 'true';
+  } catch (error) {
+    console.error('Could not read the local demo mode setting:', error);
+    return false;
+  }
+}
+
+export const isApiEnabled = apiModeConfigured && !isDemoSessionActive();
 export const API_TOKEN_KEY = 'nanospace_access_token';
 export const AUTH_SESSION_EXPIRED_EVENT = 'nanospace:auth-session-expired';
 const publicAuthRoutes = ['/auth/login', '/auth/signup', '/auth/forgot-password', '/auth/reset-password'];
@@ -98,6 +111,9 @@ export function startLiveUpdates() {
 }
 
 apiClient.interceptors.request.use((config) => {
+  if (isDemoSessionActive()) {
+    return Promise.reject(new axios.CanceledError('Backend requests are disabled during the local demo.'));
+  }
   const token = readDemoValue(API_TOKEN_KEY);
   if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;
@@ -172,6 +188,9 @@ export const api = {
     loginOtp: (data) => post(endpoints.auth.loginOtp, data),
     me: () => get(endpoints.auth.me),
     updateProfile: (profile) => patch(endpoints.auth.updateProfile, profile),
+  },
+  publicSettings: {
+    demoLogin: () => get(endpoints.publicSettings.demoLogin),
   },
   branches: {
     list: (params) => get(endpoints.branches.list, params),
@@ -254,6 +273,14 @@ export const api = {
     },
     documents: (id, params) => get(endpoints.customers.documents(id), params),
   },
+  visitors: {
+    list: (params) => get(endpoints.visitors.list, params),
+    create: (body) => post(endpoints.visitors.create, body),
+  },
+  visitorApproval: {
+    detail: (token) => get(endpoints.visitorApproval.detail(token)),
+    respond: (token, decision) => post(endpoints.visitorApproval.respond(token), { decision }),
+  },
   inventory: {
     list: (params) => get(endpoints.inventory.list, params),
     create: (body) => {
@@ -275,6 +302,8 @@ export const api = {
   },
   otherServices: {
     list: (params) => get(endpoints.otherServices.list, params),
+    categories: () => get(endpoints.otherServices.categories),
+    createCategory: (body) => post(endpoints.otherServices.createCategory, body),
     create: (body) => post(endpoints.otherServices.create, body),
     update: (id, body) => patch(endpoints.otherServices.update(id), body),
     remove: (id) => remove(endpoints.otherServices.remove(id)),

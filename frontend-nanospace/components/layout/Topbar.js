@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useRouter } from 'next/router';
 import Wave from 'react-wavify';
 import {
+  FiArrowUpRight,
   FiMenu,
   FiBell,
   FiChevronDown,
@@ -32,12 +33,13 @@ import {
   ModalHeader,
   Spinner,
 } from 'reactstrap';
-import { ROLE_LABELS } from '../../utils/permissions';
+import { getMenuForRole, ROLE_LABELS } from '../../utils/permissions';
 import { api, getApiCollection, getApiErrorMessage, isApiEnabled } from '../../services/api';
 import useDataChangeVersion from '../../hooks/useDataChangeVersion';
 import UserAvatar from '../shared/UserAvatar';
 import ConnectedNetwork from './ConnectedNetwork';
 import { showSuccess, showError } from '../../utils/toast';
+import { readDemoJson, writeDemoJson } from '../../services/demoStorage';
 
 const subscribeToReducedMotion = (onChange) => {
   const mediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -46,6 +48,39 @@ const subscribeToReducedMotion = (onChange) => {
 };
 const getReducedMotionPreference = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const getServerReducedMotionPreference = () => false;
+const DEFAULT_DEMO_NOTIFICATIONS = [
+  { id: 'demo-notification-booking', title: 'New booking received', message: 'A workspace booking is ready to review.', read: false, createdAt: '2026-10-23T09:15:00' },
+  { id: 'demo-notification-agreement', title: 'Agreement accepted by customer', message: 'A customer accepted an agreement that is ready to view.', read: false, createdAt: '2026-10-22T16:45:00' },
+  { id: 'demo-notification-kyc', title: 'KYC document submitted', message: 'A customer submitted a document for review.', read: false, createdAt: '2026-10-22T15:15:00' },
+  { id: 'demo-notification-payment', title: 'Payment received', message: 'A customer payment was recorded.', read: false, createdAt: '2026-10-22T14:30:00' },
+];
+
+function getNotificationDestination(notification, user) {
+  const content = `${notification.title || notification.subject || ''} ${notification.message || notification.body || ''}`.toLowerCase();
+  const routes = [
+    { match: /\b(kyc|document|documents)\b/, path: '/documents', label: 'View documents' },
+    { match: /\b(booking|reservation)\b/, path: '/bookings', label: 'View booking' },
+    { match: /\bagreement\b/, path: '/agreements', label: 'View agreement' },
+    { match: /\b(complaint|support ticket)\b/, path: '/complaints', label: 'View complaint' },
+    { match: /\b(quotation|quote|proposal)\b/, path: '/quotations', label: 'View quotation' },
+    { match: /\b(payment|reminder|balance)\b/, path: '/reminders', label: 'View payment' },
+    { match: /\binvoice\b/, path: '/finance', fallbackPath: '/reminders', label: 'View invoice' },
+    { match: /\b(attendance|clocked in|clocked out)\b/, path: '/attendance', label: 'View attendance' },
+    { match: /\b(leave request|leave)\b/, path: '/leave', label: 'View leave request' },
+    { match: /\b(payroll|salary)\b/, path: '/payroll', label: 'View payroll' },
+    { match: /\b(customer|client)\b/, path: '/customers', label: 'View customer' },
+  ];
+  const availablePaths = new Set(
+    getMenuForRole(user?.role).flatMap((group) => group.items.map((item) => item.path))
+  );
+  return routes
+    .filter((route) => route.match.test(content))
+    .map((route) => ({
+      ...route,
+      path: availablePaths.has(route.path) ? route.path : route.fallbackPath,
+    }))
+    .find((route) => route.path && availablePaths.has(route.path)) || null;
+}
 
 export function TopbarLiveClock() {
   const [time, setTime] = useState(null);
@@ -124,7 +159,16 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
   });
   const [profileError, setProfileError] = useState('');
   const [profileSaving, setProfileSaving] = useState(false);
-  const [notifications, setNotifications] = useState([]);
+  const [notifications, setNotifications] = useState(() => {
+    if (isApiEnabled) return [];
+    try {
+      const saved = readDemoJson('nanospace-demo-notifications');
+      return Array.isArray(saved) ? saved : DEFAULT_DEMO_NOTIFICATIONS;
+    } catch (error) {
+      console.error('Could not load demo notifications:', error);
+      return DEFAULT_DEMO_NOTIFICATIONS;
+    }
+  });
   const [notificationError, setNotificationError] = useState('');
   const [notificationsLoading, setNotificationsLoading] = useState(isApiEnabled);
   const router = useRouter();
@@ -244,7 +288,11 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
   };
 
   const markNotificationRead = async (notification) => {
-    if (!isApiEnabled || notification.read) return;
+    if (notification.read) return;
+    if (!isApiEnabled) {
+      setNotifications((current) => current.map((item) => item.id === notification.id ? { ...item, read: true } : item));
+      return;
+    }
     try {
       await api.notifications.markRead(notification.id);
       setNotifications((current) => current.map((item) => item.id === notification.id ? { ...item, read: true } : item));
@@ -255,6 +303,10 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
   };
 
   const markAllNotificationsRead = async () => {
+    if (!isApiEnabled) {
+      setNotifications((current) => current.map((item) => ({ ...item, read: true })));
+      return;
+    }
     try {
       await api.notifications.markAllRead();
       setNotifications((current) => current.map((item) => ({ ...item, read: true })));
@@ -265,6 +317,10 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
   };
 
   const deleteNotification = async (notification) => {
+    if (!isApiEnabled) {
+      setNotifications((current) => current.filter((item) => item.id !== notification.id));
+      return;
+    }
     try {
       await api.notifications.remove(notification.id);
       setNotifications((current) => current.filter((item) => item.id !== notification.id));
@@ -273,6 +329,23 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
       setNotificationError(getApiErrorMessage(error, 'Notification could not be deleted.'));
     }
   };
+
+  const openNotification = (notification) => {
+    const destination = getNotificationDestination(notification, user);
+    if (!destination) return;
+    markNotificationRead(notification);
+    setNotificationsOpen(false);
+    router.push(destination.path);
+  };
+
+  useEffect(() => {
+    if (isApiEnabled || notifications.length === 0) return;
+    try {
+      writeDemoJson('nanospace-demo-notifications', notifications);
+    } catch (error) {
+      console.error('Could not save demo notifications:', error);
+    }
+  }, [notifications]);
 
   return (
     <>
@@ -332,7 +405,7 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
                   <span>Notifications</span>
                   {unreadCount > 0 && <Badge color="danger" pill style={{ fontSize: '11px' }}>{unreadCount} new</Badge>}
                 </span>
-                {isApiEnabled && unreadCount > 0 && (
+                {unreadCount > 0 && (
                   <Button color="link" size="sm" className="p-0 text-decoration-none small" onClick={markAllNotificationsRead}>
                     Mark all read
                   </Button>
@@ -341,8 +414,8 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
               <div className="notification-list-scroll">
                 {notificationError && <div className="px-3 py-2 small text-danger">{notificationError}</div>}
                 {notificationsLoading && <div className="px-3 py-3 text-center small text-muted"><Spinner size="sm" className="me-2" />Loading notifications...</div>}
-                {isApiEnabled && notifications.map((notification) => {
-                  const isBooking = (notification.title || '').toLowerCase().includes('booking');
+                {notifications.map((notification) => {
+                  const destination = getNotificationDestination(notification, user);
                   const notifDateStr = notification.createdAt
                     ? new Date(notification.createdAt).toLocaleString('en-US', {
                         month: 'short',
@@ -361,7 +434,7 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
                     >
                       <div className="notification-card-heading d-flex align-items-start justify-content-between gap-2 mb-1">
                         <strong className="notification-card-title text-dark">
-                          {isBooking ? '📋 ' : ''}{notification.title || notification.subject || 'Notification'}
+                          {notification.title || notification.subject || 'Notification'}
                         </strong>
                         {!notification.read && <Badge color="primary" pill className="notification-new-badge" style={{ fontSize: '10.5px', padding: '2px 6px' }}>New</Badge>}
                       </div>
@@ -376,17 +449,15 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
                           </span>
                         )}
                         <div className="notification-card-actions d-flex align-items-center gap-2">
-                          {isBooking && (
+                          {destination && (
                             <Button
                               color="link"
                               size="sm"
                               className="notification-action notification-open-action p-0 text-decoration-none small fw-semibold"
-                              onClick={() => {
-                                markNotificationRead(notification);
-                                router.push('/bookings');
-                              }}
+                              onClick={() => openNotification(notification)}
                             >
-                              Open Bookings →
+                              <FiArrowUpRight aria-hidden="true" />
+                              {destination.label}
                             </Button>
                           )}
                           <Button
@@ -409,12 +480,6 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
                     No notifications yet. When a booking is made, Super Admin and Branch Admin will be notified here with date and time.
                   </div>
                 )}
-                {!isApiEnabled && (
-                  <>
-                    <DropdownItem onClick={() => router.push('/reminders')}><strong>Payment reminders</strong><div className="small text-muted">Open payment reminders</div></DropdownItem>
-                    <DropdownItem onClick={() => router.push('/bookings')}><strong>Bookings</strong><div className="small text-muted">Review workspace reservations</div></DropdownItem>
-                  </>
-                )}
               </div>
             </DropdownMenu>
           </Dropdown>
@@ -422,7 +487,10 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
           <Dropdown isOpen={profileOpen} toggle={() => setProfileOpen(!profileOpen)}>
             <DropdownToggle tag="button" className="profile-toggle">
               <UserAvatar user={user} size={36} className="profile-avatar-topbar" />
-              <span className="profile-info"><strong>{user?.name || 'Admin'}</strong><small>{ROLE_LABELS[user?.role] || user?.role}</small></span>
+              <span className="profile-info">
+                <strong>{user?.name || 'Admin'}</strong>
+                <small>{user?.isDemo ? 'Demo account' : ROLE_LABELS[user?.role] || user?.role}</small>
+              </span>
               <FiChevronDown size={14} className="profile-chevron" />
             </DropdownToggle>
             <DropdownMenu end className="shadow-lg border-0 profile-menu-dropdown">
@@ -514,16 +582,18 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
                 id="profile-email"
                 type="email"
                 required
-                value={profile.email}
+                value={user?.isDemo ? 'demo@example.com' : profile.email}
                 disabled
                 aria-describedby="profile-email-locked"
                 placeholder="Enter your email"
               />
-              <small id="profile-email-locked" className="customer-create-hint">Email cannot be changed after account creation.</small>
+              <small id="profile-email-locked" className="customer-create-hint">
+                {user?.isDemo ? 'Demo account email; no personal email is used.' : 'Email cannot be changed after account creation.'}
+              </small>
             </FormGroup>
             <FormGroup className="profile-role-field">
               <Label>Role</Label>
-              <Input value={ROLE_LABELS[user.role] || user.role} disabled />
+              <Input value={user.isDemo ? `Demo Account · ${ROLE_LABELS[user.role] || user.role}` : ROLE_LABELS[user.role] || user.role} disabled />
             </FormGroup>
             <FormGroup className="profile-branch-field">
               <Label>Branch</Label>

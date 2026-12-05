@@ -5,6 +5,8 @@ const pool = require('./pool');
 const ensureBranchInventorySchema = require('./ensureBranchInventorySchema');
 const ensureAgreementItemsSchema = require('./ensureAgreementItemsSchema');
 const ensureOtherServiceContactUnlocksSchema = require('./ensureOtherServiceContactUnlocksSchema');
+const ensureServiceCategoriesSchema = require('./ensureServiceCategoriesSchema');
+const ensureVisitorLogsSchema = require('./ensureVisitorLogsSchema');
 
 (async () => {
   try {
@@ -13,6 +15,8 @@ const ensureOtherServiceContactUnlocksSchema = require('./ensureOtherServiceCont
     await ensureBranchInventorySchema(pool);
     await ensureAgreementItemsSchema(pool);
     await ensureOtherServiceContactUnlocksSchema(pool);
+    await ensureServiceCategoriesSchema(pool);
+    await ensureVisitorLogsSchema(pool);
     console.log('Database schema created/verified successfully.');
   } catch (err) {
     console.error('Database setup failed:', err.message);

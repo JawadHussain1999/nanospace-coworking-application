@@ -838,23 +838,25 @@ export default function AgreementManagement({ user }) {
         <ModalBody>
           <div className="product-picker-table">
             <table className="table mb-0">
-              <thead><tr><th>Product code</th><th>Product / service</th><th>Unit</th><th>Price</th><th>Tax</th><th>Action</th></tr></thead>
+              <thead><tr><th>Select</th><th>Product code</th><th>Product / service</th><th>Unit</th><th>Price</th><th>Tax</th></tr></thead>
               <tbody>
                 {sortedProducts.map((product) => {
                   const selected = pendingProductIds.includes(String(product.id));
                   return (
                     <tr key={product.id} className={selected ? 'is-selected' : ''}>
+                      <td>
+                        <Input
+                          type="checkbox"
+                          checked={selected}
+                          onChange={() => toggleProduct(product)}
+                          aria-label={`${selected ? 'Remove' : 'Select'} ${product.name}`}
+                        />
+                      </td>
                       <td className="product-picker-code">{product.id}</td>
                       <td><strong>{product.name}</strong><small>{product.description || product.unit}</small></td>
                       <td>{product.unit}</td>
                       <td>{money(product.rate)}</td>
                       <td>{Number(product.taxPercent) || 0}%</td>
-                      <td>
-                        <label className="product-picker-select">
-                          <Input type="checkbox" checked={selected} onChange={() => toggleProduct(product)} aria-label={`${selected ? 'Remove' : 'Select'} ${product.name}`} />
-                          <span>{selected ? 'Selected' : 'Select'}</span>
-                        </label>
-                      </td>
                     </tr>
                   );
                 })}

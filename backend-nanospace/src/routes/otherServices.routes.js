@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const { randomUUID } = require('crypto');
+const multer = require('multer');
 const pool = require('../models/database.model');
 const ah = require('../utils/asyncHandler');
 const { allowRoles } = require('../middleware/auth');
@@ -14,6 +15,16 @@ const {
 const administrators = ['SUPER_ADMIN', 'BRANCH_ADMIN'];
 const CONTACT_UNLOCK_PRICE_INR = 1;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const categoryImageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, callback) => {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+      return callback(new Error('Upload a JPG, PNG, or WebP image.'));
+    }
+    callback(null, true);
+  },
+});
 
 function cleanText(value, field, maxLength, { required = false, nullable = false } = {}) {
   if (value === undefined) {
@@ -85,6 +96,82 @@ function serializeProvider(provider, canAccessContacts) {
     updated_at: provider.updated_at,
   };
 }
+
+router.get('/categories', ah(async (req, res) => {
+  const result = await pool.query(
+    `SELECT id, name, description, image_mime_type, image_data, created_at
+     FROM service_categories ORDER BY LOWER(name)`
+  );
+  res.json({
+    data: result.rows.map((category) => ({
+      id: category.id,
+      name: category.name,
+      description: category.description,
+      imageMimeType: category.image_mime_type,
+      imageData: `data:${category.image_mime_type};base64,${category.image_data.toString('base64')}`,
+      createdAt: category.created_at,
+    })),
+  });
+}));
+
+router.post('/categories', allowRoles(...administrators), (req, res, next) => {
+  categoryImageUpload.single('image')(req, res, (error) => {
+    if (!error) return next();
+    const status = error instanceof multer.MulterError ? 400 : 415;
+    return res.status(status).json({ error: error.message || 'Category image could not be uploaded.' });
+  });
+}, ah(async (req, res) => {
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+  const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
+  const image = req.file;
+  if (!name || name.length > 100) {
+    return res.status(400).json({ error: 'Category name is required and must be 100 characters or fewer.' });
+  }
+  if (description.length > 500) {
+    return res.status(400).json({ error: 'Category description must be 500 characters or fewer.' });
+  }
+  if (!image) return res.status(400).json({ error: 'Select a category image.' });
+  const signatures = {
+    'image/jpeg': image.buffer.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])),
+    'image/png': image.buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+    'image/webp': image.buffer.subarray(0, 12).toString('ascii').startsWith('RIFF') &&
+      image.buffer.subarray(8, 12).toString('ascii') === 'WEBP',
+  };
+  if (!signatures[image.mimetype]) {
+    return res.status(400).json({ error: 'The uploaded file is not a valid JPG, PNG, or WebP image.' });
+  }
+  try {
+    const duplicate = await pool.query(
+      'SELECT id FROM service_categories WHERE LOWER(name) = LOWER($1) LIMIT 1',
+      [name]
+    );
+    if (duplicate.rowCount) {
+      return res.status(409).json({ error: 'A service category with this name already exists.' });
+    }
+    const result = await pool.query(
+      `INSERT INTO service_categories (name, description, image_mime_type, image_data, created_by)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, name, description, image_mime_type, image_data, created_at`,
+      [name, description, image.mimetype, image.buffer, req.user.id]
+    );
+    const category = result.rows[0];
+    return res.status(201).json({
+      data: {
+        id: category.id,
+        name: category.name,
+        description: category.description,
+        imageMimeType: category.image_mime_type,
+        imageData: `data:${category.image_mime_type};base64,${category.image_data.toString('base64')}`,
+        createdAt: category.created_at,
+      },
+    });
+  } catch (error) {
+    if (error.code === '23505') {
+      return res.status(409).json({ error: 'A service category with this name already exists.' });
+    }
+    throw error;
+  }
+}));
 
 router.get('/', ah(async (req, res) => {
   const isAdministrator = administrators.includes(req.user.role);

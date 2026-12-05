@@ -3,6 +3,7 @@ import { useRouter } from 'next/router';
 import { Alert, Button, Col, FormGroup, Input, Label, Modal, ModalBody, ModalFooter, ModalHeader, Row } from 'reactstrap';
 import { FiArrowLeft, FiDownload, FiMail, FiPlus, FiSearch, FiTrash2 } from 'react-icons/fi';
 import { SiWhatsapp } from 'react-icons/si';
+import ReactDataTable from 'react-data-table-component';
 import { useDispatch, useSelector } from 'react-redux';
 import { demoCustomers } from '../../data/inventory';
 import { getQuotationBranchDetails, getQuotationNumberPrefix } from '../../data/quotationBranchDetails';
@@ -762,13 +763,6 @@ export default function QuotationBuilder({ user, onSaved }) {
     setSearch('');
     setProductPickerOpen(true);
   };
-  const handleSelect = (product) => {
-    setPendingProducts((current) => {
-      const alreadySelected = current.some((item) => String(item.id) === String(product.id));
-      if (alreadySelected) return current.filter((item) => String(item.id) !== String(product.id));
-      return multipleSelect ? [...current, product] : [product];
-    });
-  };
   const handleMultipleSelectChange = (event) => {
     const enabled = event.target.checked;
     setMultipleSelect(enabled);
@@ -995,42 +989,71 @@ export default function QuotationBuilder({ user, onSaved }) {
         </ModalHeader>
         <ModalBody>
           <div className="product-picker-table">
-            <table className="table mb-0">
-              <thead>
-                <tr><th>Product code</th><th>Product name</th><th>Available qty</th><th>Average</th><th>Selling price</th><th>Action</th></tr>
-              </thead>
-              <tbody>
-                {sortedInventory.map((item) => {
-                  const isSelected = pendingProducts.some((product) => String(product.id) === String(item.id));
+            <ReactDataTable
+              className="product-picker-react-table"
+              keyField="id"
+              columns={[
+              { name: 'Product code', selector: (item) => item.id, sortable: true, width: '150px' },
+              {
+                name: 'Product name',
+                selector: (item) => item.name || item.description || 'Product',
+                sortable: true,
+                grow: 2,
+                cell: (item) => (
+                  <div className="product-picker-react-name">
+                    <strong>{item.name || item.description || 'Product'}</strong>
+                    <small>{item.description || item.unit}</small>
+                  </div>
+                ),
+              },
+              {
+                name: 'Available qty',
+                selector: (item) => item.quantity ?? item.availableQuantity ?? item.available_quantity ?? item.stock ?? '',
+                cell: (item) => {
                   const available = item.quantity ?? item.availableQuantity ?? item.available_quantity ?? item.stock;
+                  return available == null ? '—' : `${available} ${item.unit || ''}`;
+                },
+                width: '140px',
+              },
+              {
+                name: 'Average',
+                selector: (item) => Number(item.averageRate ?? item.average_rate ?? item.averagePrice ?? item.average_price ?? item.costPrice ?? item.cost_price) || 0,
+                cell: (item) => {
                   const average = item.averageRate ?? item.average_rate ?? item.averagePrice ?? item.average_price ?? item.costPrice ?? item.cost_price;
-                  return (
-                    <tr key={item.id} className={isSelected ? 'is-selected' : ''}>
-                      <td className="product-picker-code">{item.id}</td>
-                      <td>
-                        <strong>{item.name}</strong>
-                        <small>{item.description || item.unit}</small>
-                      </td>
-                      <td>{available == null ? '—' : `${available} ${item.unit || ''}`}</td>
-                      <td>{average == null ? '—' : money(average)}</td>
-                      <td>{money(item.rate)}</td>
-                      <td>
-                        <label className="product-picker-select">
-                          <Input
-                            type="checkbox"
-                            checked={isSelected}
-                            onChange={() => handleSelect(item)}
-                            aria-label={`${isSelected ? 'Remove' : 'Select'} ${item.name}`}
-                          />
-                          <span>{isSelected ? 'Selected' : 'Select'}</span>
-                        </label>
-                      </td>
-                    </tr>
-                  );
-                })}
-                {!sortedInventory.length && <tr><td colSpan="6" className="product-picker-empty">No active products match your search.</td></tr>}
-              </tbody>
-            </table>
+                  return average == null ? '—' : money(average);
+                },
+                width: '120px',
+              },
+              { name: 'Selling price', selector: (item) => Number(item.rate) || 0, cell: (item) => money(item.rate), width: '135px' },
+              ]}
+              data={sortedInventory}
+              selectableRows
+              selectableRowsSingle={!multipleSelect}
+              selectableRowsHighlight
+              selectableRowSelected={(item) => pendingProducts.some((product) => String(product.id) === String(item.id))}
+              onSelectedRowsChange={({ selectedRows }) => {
+                if (!multipleSelect) {
+                  setPendingProducts(selectedRows);
+                  return;
+                }
+                const visibleIds = new Set(sortedInventory.map((item) => String(item.id)));
+                setPendingProducts((current) => Array.from(new Map([
+                  ...current.filter((item) => !visibleIds.has(String(item.id))),
+                  ...selectedRows,
+                ].map((item) => [String(item.id), item])).values()));
+              }}
+              noDataComponent={inventory.length ? 'No active products match your search.' : 'No active products are available.'}
+              dense
+              highlightOnHover
+              customStyles={{
+                tableWrapper: { style: { overflow: 'visible' } },
+                headRow: { style: { minHeight: '38px', borderBottomWidth: '1px', backgroundColor: '#f5f7fa' } },
+                headCells: { style: { padding: '7px 8px', color: '#5e6d82', fontSize: '0.64rem', fontWeight: 750, textTransform: 'uppercase' } },
+                rows: { style: { minHeight: '48px', fontSize: '0.72rem' } },
+                cells: { style: { padding: '5px 8px', color: '#283950' } },
+                noData: { style: { minHeight: '100px', color: '#728198', fontSize: '0.75rem' } },
+              }}
+            />
           </div>
         </ModalBody>
         <ModalFooter>

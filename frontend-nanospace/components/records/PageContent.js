@@ -9,6 +9,7 @@ import DocumentPreviewModal from '../shared/DocumentPreviewModal';
 import { showSuccess, showError } from '../../utils/toast';
 import StatMetricCard from '../shared/StatMetricCard';
 import { customers, BRANCHES } from '../../data/mockData';
+import { demoRecordsByPath } from '../../data/demoRecords';
 import { removeBooking, updateBooking } from '../../store/slices/workspaceSlice';
 import { readDemoJson, writeDemoJson } from '../../services/demoStorage';
 import { getPaymentReminderUrl } from '../../utils/paymentReminders';
@@ -85,7 +86,9 @@ export default function PageContent({ path, user }) {
  const [customerTab, setCustomerTab] = useState('active');
  const [branch, setBranch] = useState(() => isSuperAdmin ? 'All branches' : (user?.branch || 'All branches'));
  const [existingBookingOpen, setExistingBookingOpen] = useState(false);
- const [initialRecords] = useState(() => isApiEnabled ? { rows: [], notice: null } : readRecords(path, config.rows));
+ const [initialRecords] = useState(() => isApiEnabled
+   ? { rows: [], notice: null }
+   : readRecords(path, demoRecordsByPath[path] || config.rows));
  const [rows, setRows] = useState(initialRecords.rows);
 
  const customerCounts = useMemo(() => {
@@ -146,6 +149,7 @@ export default function PageContent({ path, user }) {
  const [calendarLoading, setCalendarLoading] = useState(false);
  const calendarRequestRef = useRef(0);
  const [editingId, setEditingId] = useState(null);
+ const [tableDetailRecord, setTableDetailRecord] = useState(null);
  const [recordToDelete, setRecordToDelete] = useState(null);
  const [form, setForm] = useState({});
  const [formErrors, setFormErrors] = useState({});
@@ -163,6 +167,7 @@ export default function PageContent({ path, user }) {
  }, []);
  const [notice, setNotice] = useState(initialRecords.notice);
  const isManager = ['super_admin', 'branch_admin', 'reception_admin'].includes(user.role);
+ const isReadOnlyRole = ['customer', 'employee'].includes(String(user?.role || '').toLowerCase());
  const isComplaintManager = ['super_admin', 'branch_admin', 'reception_admin'].includes(user.role);
  const recordCreateModalCopy = {
    '/branches': { heading: 'Branch Information', description: 'Location details and floor setup', tag: 'BRANCH' },
@@ -433,6 +438,7 @@ export default function PageContent({ path, user }) {
    });
    setModalOpen(true);
  };
+ const openTableDetails = (row) => setTableDetailRecord(row);
 
  const saveRecord = async (event) => {
    event.preventDefault();
@@ -1085,7 +1091,28 @@ export default function PageContent({ path, user }) {
          {String(row.status || '').toLowerCase() === 'active' ? 'Deactivate' : 'Activate'}
        </Button>
      )}
-     <Button color="light" size="sm" onClick={() => openEdit(row)} aria-label={`Edit ${row[config.cols[0].key]}`}><FiEdit2 /></Button>
+     {isReadOnlyRole ? (
+       <Button
+         color="light"
+         size="sm"
+         onClick={() => openTableDetails(row)}
+         aria-label={`View ${row[config.cols[0].key] || config.title} details`}
+         title="View details"
+       >
+         <FiEye />
+       </Button>
+     ) : path === '/finance' ? (
+       <Button
+         color="light"
+         size="sm"
+         onClick={() => router.push(`/finance/new?invoiceId=${encodeURIComponent(row._id || row._recordId || row.id)}`)}
+         aria-label={`Edit invoice ${row.invoice_number || row.id}`}
+       >
+         <FiEdit2 className="me-1" />Edit
+       </Button>
+     ) : (
+       <Button color="light" size="sm" onClick={() => openEdit(row)} aria-label={`Edit ${row[config.cols[0].key]}`}><FiEdit2 /></Button>
+     )}
      {canDelete && <Button color="light" size="sm" className="text-danger" onClick={() => promptDelete(row)} aria-label={`Delete ${row[config.cols[0].key]}`}><FiTrash2 /></Button>}
    </div>,
  }] : [])];
@@ -1686,6 +1713,35 @@ export default function PageContent({ path, user }) {
          </footer>
        ) : (path !== '/finance' || editingId) && !(path === '/complaints' && !editingId) && <div className="modal-compact-form-actions d-flex justify-content-end gap-2"><Button color="light" type="button" onClick={() => setModalOpen(false)}>Cancel</Button><Button color="primary" className="btn-primary-custom" type="submit" disabled={saving}>{saving ? 'Saving...' : 'Save record'}</Button></div>}
      </Form></ModalBody>
+   </Modal>
+   <Modal
+     isOpen={Boolean(tableDetailRecord)}
+     toggle={() => setTableDetailRecord(null)}
+     centered
+     size="lg"
+     className="record-view-modal"
+   >
+     {tableDetailRecord && (
+       <>
+         <ModalHeader toggle={() => setTableDetailRecord(null)}>
+           {config.title} Details
+         </ModalHeader>
+         <ModalBody>
+           <div className="invoice-detail-grid">
+             {config.cols.filter((column) => column.key in tableDetailRecord).map((column) => {
+               const value = tableDetailRecord[column.key];
+               const renderedValue = column.render ? column.render(value, tableDetailRecord) : value;
+               return (
+                 <div key={column.key}>
+                   <span>{column.label}</span>
+                   <strong>{renderedValue ?? (value === '' || value == null ? '—' : String(value))}</strong>
+                 </div>
+               );
+             })}
+           </div>
+         </ModalBody>
+       </>
+     )}
    </Modal>
    <Modal isOpen={detailOpen && path === '/finance'} toggle={() => setDetailOpen(false)} centered size="md" className="invoice-details-modal">
      {detailRecord && (

@@ -459,8 +459,13 @@ router.post('/login-otp', asyncHandler(async (req, res) => {
 
   // Load user data
   const user = await fetchUserByEmail(email);
-  if (!user || !user.is_active) {
-    return res.status(401).json({ error: 'User account is inactive or not found.' });
+  if (!user) {
+    return res.status(404).json({ error: 'No account is registered with this email address.' });
+  }
+  if (!user.is_active) {
+    return res.status(403).json({
+      error: 'Your account has been deactivated. Please contact your administrator.',
+    });
   }
 
   const token = jwt.sign(

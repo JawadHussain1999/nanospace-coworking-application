@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
-import { Alert, Badge, Button, Card, Form, Input, Label, Modal, ModalBody, ModalHeader, Spinner } from 'reactstrap';
-import { FiEdit2, FiPlus, FiMail, FiUser, FiUserCheck, FiShield, FiTrash2 } from 'react-icons/fi';
+import { Alert, Badge, Button, Card, Form, FormGroup, Input, Label, Modal, ModalBody, ModalHeader, Spinner } from 'reactstrap';
+import { FiEdit2, FiPlus, FiMail, FiUser, FiUserCheck, FiShield, FiTrash2, FiPlayCircle, FiEye } from 'react-icons/fi';
 import DataTable from '../shared/DataTable';
 import UserAvatar from '../shared/UserAvatar';
 import DeleteConfirmModal from '../shared/DeleteConfirmModal';
@@ -10,7 +10,8 @@ import { ROLE_LABELS } from '../../utils/permissions';
 import { useAuth } from '../../context/AuthContext';
 import { addUserAccount, updateUserAccount, deleteUserAccount } from '../../store/slices/userAccountsSlice';
 import { showSuccess, showError } from '../../utils/toast';
-import { api, getApiCollection, getApiErrorMessage, isApiEnabled, normalizeApiUser } from '../../services/api';
+import { api, getApiCollection, getApiErrorMessage, getApiPayload, isApiEnabled, normalizeApiUser } from '../../services/api';
+import { readDemoLoginEnabled, writeDemoLoginEnabled } from '../../services/demoLoginSettings';
 import useDataChangeVersion from '../../hooks/useDataChangeVersion';
 
 const ROLE_OPTIONS = Object.entries(ROLE_LABELS);
@@ -27,12 +28,17 @@ export default function UserAccountsManagement({ user: propUser } = {}) {
   const [busy, setBusy] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingEmail, setEditingEmail] = useState(null);
+  const [viewingAccount, setViewingAccount] = useState(null);
   const [form, setForm] = useState(EMPTY_ACCOUNT);
   const [notice, setNotice] = useState('');
   const [accountToDelete, setAccountToDelete] = useState(null);
+  const [demoLoginEnabled, setDemoLoginEnabled] = useState(true);
+  const [demoSettingBusy, setDemoSettingBusy] = useState(false);
 
   const rawAccounts = isApiEnabled ? apiAccounts : localAccounts;
   const accounts = Array.isArray(rawAccounts) ? rawAccounts : [];
+  const isSuperAdmin = String(user?.role || '').toLowerCase() === 'super_admin';
+  const isReadOnlyRole = ['employee', 'customer'].includes(String(user?.role || '').toLowerCase());
 
   const refreshAccounts = async () => {
     try {
@@ -59,6 +65,50 @@ export default function UserAccountsManagement({ user: propUser } = {}) {
       });
     return () => { active = false; };
   }, [dataChangeVersion]);
+
+  useEffect(() => {
+    if (!isSuperAdmin) return;
+    let active = true;
+    const loadDemoLoginSetting = async () => {
+      if (!isApiEnabled) {
+        setDemoLoginEnabled(readDemoLoginEnabled());
+        return;
+      }
+      try {
+        const settings = getApiPayload(await api.settings.get());
+        if (active && typeof settings?.showDemoLogin === 'boolean') {
+          setDemoLoginEnabled(settings.showDemoLogin);
+        }
+      } catch (error) {
+        console.error('Could not load the demo login setting:', error);
+        if (active) setNotice(getApiErrorMessage(error, 'Demo login setting could not be loaded.'));
+      }
+    };
+    loadDemoLoginSetting();
+    return () => { active = false; };
+  }, [isSuperAdmin]);
+
+  const toggleDemoLogin = async (event) => {
+    const enabled = event.target.checked;
+    setDemoSettingBusy(true);
+    try {
+      if (isApiEnabled) {
+        const settings = getApiPayload(await api.settings.get()) || {};
+        await api.settings.update({ ...settings, showDemoLogin: enabled });
+      } else {
+        writeDemoLoginEnabled(enabled);
+      }
+      setDemoLoginEnabled(enabled);
+      showSuccess(`Try the Demo is now ${enabled ? 'visible' : 'hidden'} on the login page.`);
+    } catch (error) {
+      console.error('Could not update the demo login setting:', error);
+      const message = getApiErrorMessage(error, 'Demo login setting could not be updated.');
+      setNotice(message);
+      showError(message);
+    } finally {
+      setDemoSettingBusy(false);
+    }
+  };
 
   const openAdd = () => {
     setEditingEmail(null);
@@ -197,8 +247,6 @@ export default function UserAccountsManagement({ user: propUser } = {}) {
     showSuccess(`User account ${nextStatus === 'Active' ? 'activated' : 'deactivated'}.`);
   };
 
-  const isSuperAdmin = String(user?.role || '').toLowerCase() === 'super_admin';
-
   const columns = [
     {
       key: 'name',
@@ -245,7 +293,17 @@ export default function UserAccountsManagement({ user: propUser } = {}) {
         );
         return (
           <div className="text-nowrap d-flex gap-2">
-            {(isSuperAdmin || !isApiEnabled) && (
+            {isReadOnlyRole ? (
+              <Button
+                color="light"
+                size="sm"
+                onClick={() => setViewingAccount(account)}
+                aria-label={`View ${account.name || account.email} details`}
+                title="View details"
+              >
+                <FiEye />
+              </Button>
+            ) : (isSuperAdmin || !isApiEnabled) && (
               <Button color="light" size="sm" onClick={() => openEdit(account)}>
                 <FiEdit2 className="me-1" />Edit
               </Button>
@@ -286,6 +344,30 @@ export default function UserAccountsManagement({ user: propUser } = {}) {
         )}
       </div>
       {notice && <Alert color={notice.toLowerCase().includes('could not') ? 'danger' : 'info'} toggle={() => setNotice('')}>{notice}</Alert>}
+      {isSuperAdmin && (
+        <Card className="panel-card border-0 mb-3">
+          <div className="panel-toolbar">
+            <div>
+              <h3><FiPlayCircle className="me-2" />Login demo access</h3>
+              <p>Choose whether visitors can open the sample workspace from the login page.</p>
+            </div>
+            <FormGroup switch className="mb-0">
+              <Input
+                id="demo-login-toggle"
+                type="switch"
+                role="switch"
+                checked={demoLoginEnabled}
+                disabled={demoSettingBusy}
+                onChange={toggleDemoLogin}
+                aria-label="Show Try the Demo on the login page"
+              />
+              <Label for="demo-login-toggle" className="ms-2 mb-0">
+                {demoSettingBusy ? 'Saving...' : demoLoginEnabled ? 'On' : 'Off'}
+              </Label>
+            </FormGroup>
+          </div>
+        </Card>
+      )}
       <Card className="panel-card border-0">
         <div className="panel-toolbar">
           <div>
@@ -435,6 +517,23 @@ export default function UserAccountsManagement({ user: propUser } = {}) {
             </footer>
           </Form>
         </ModalBody>
+      </Modal>
+
+      <Modal isOpen={Boolean(viewingAccount)} toggle={() => setViewingAccount(null)} centered>
+        {viewingAccount && (
+          <>
+            <ModalHeader toggle={() => setViewingAccount(null)}>User Details</ModalHeader>
+            <ModalBody>
+              <div className="invoice-detail-grid">
+                <div><span>Name</span><strong>{viewingAccount.name || '—'}</strong></div>
+                <div><span>Email</span><strong>{viewingAccount.email || '—'}</strong></div>
+                <div><span>Role</span><strong>{ROLE_LABELS[String(viewingAccount.role || '').toLowerCase()] || viewingAccount.role || '—'}</strong></div>
+                <div><span>Branch</span><strong>{viewingAccount.branch || 'All branches'}</strong></div>
+                <div><span>Status</span><strong>{viewingAccount.status || 'Active'}</strong></div>
+              </div>
+            </ModalBody>
+          </>
+        )}
       </Modal>
 
       {Boolean(accountToDelete) && (

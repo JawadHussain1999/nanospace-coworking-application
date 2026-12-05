@@ -18,6 +18,9 @@ export const apiEndpoints = {
     me: '/auth/me',
     updateProfile: '/auth/profile',
   },
+  publicSettings: {
+    demoLogin: '/public/demo-settings',
+  },
   branches: {
     list: '/branches',
     create: '/branches',
@@ -40,6 +43,14 @@ export const apiEndpoints = {
     update: (id) => `/customers${idPath(id)}`,
     documents: (id) => `/customers${idPath(id)}/documents`,
   },
+  visitors: {
+    list: '/visitors',
+    create: '/visitors',
+  },
+  visitorApproval: {
+    detail: (token) => `/visitor-approval/${encodeURIComponent(String(token))}`,
+    respond: (token) => `/visitor-approval/${encodeURIComponent(String(token))}/respond`,
+  },
   inventory: {
     list: '/inventory',
     create: '/inventory',
@@ -47,6 +58,8 @@ export const apiEndpoints = {
   },
   otherServices: {
     list: '/other-services',
+    categories: '/other-services/categories',
+    createCategory: '/other-services/categories',
     create: '/other-services',
     update: (id) => `/other-services${idPath(id)}`,
     remove: (id) => `/other-services${idPath(id)}`,

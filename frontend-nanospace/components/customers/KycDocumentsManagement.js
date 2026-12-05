@@ -92,6 +92,10 @@ export default function KycDocumentsManagement({ user }) {
   }), [documents, isCustomer, isEmployee, user.branch, user.email, user.role]);
 
   const refreshDocuments = async () => {
+    if (!isApiEnabled) {
+      setDocuments(normalizeDocuments(await getKycDocuments(), user));
+      return;
+    }
     try {
       const response = isCustomer
         ? await api.documents.customer(currentCustomer?.id || user.email)
@@ -105,6 +109,18 @@ export default function KycDocumentsManagement({ user }) {
   useEffect(() => {
     let active = true;
     const loadDocuments = async () => {
+      if (!isApiEnabled) {
+        try {
+          const localDocuments = await getKycDocuments();
+          if (active) setDocuments(normalizeDocuments(localDocuments, user));
+        } catch (error) {
+          console.error('Could not load demo KYC documents:', error);
+          if (active) setNotice({ color: 'danger', text: 'Demo documents could not be loaded from this browser.' });
+        } finally {
+          if (active) setLoading(false);
+        }
+        return;
+      }
       let docRecords = [];
       let custRecords = [];
       try {
@@ -163,13 +179,30 @@ export default function KycDocumentsManagement({ user }) {
     setBusy(true);
     setNotice(null);
     try {
-      await api.documents.upload(file, {
-        ...(isEmployee
-          ? { employeeId: user.id || user.email, employeeEmail: user.email }
-          : { customerId: currentCustomer.id || currentCustomer.email }),
-        documentType,
-        branch: currentCustomer?.branch || user.branch,
-      });
+      if (isApiEnabled) {
+        await api.documents.upload(file, {
+          ...(isEmployee
+            ? { employeeId: user.id || user.email, employeeEmail: user.email }
+            : { customerId: currentCustomer.id || currentCustomer.email }),
+          documentType,
+          branch: currentCustomer?.branch || user.branch,
+        });
+      } else {
+        await saveKycDocument({
+          id: `DEMO-KYC-${Date.now()}`,
+          documentType,
+          fileName: file.name,
+          mimeType: file.type || expectedType,
+          size: file.size,
+          uploadedAt: new Date().toISOString(),
+          status: 'Pending',
+          fileBlob: file,
+          customerEmail: isEmployee ? null : currentCustomer.email,
+          employeeEmail: isEmployee ? user.email : null,
+          customerName: isEmployee ? user.name : currentCustomer.name,
+          branch: currentCustomer?.branch || user.branch,
+        });
+      }
       await refreshDocuments();
       setFile(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -186,7 +219,11 @@ export default function KycDocumentsManagement({ user }) {
     setBusy(true);
     setNotice(null);
     try {
-      await api.documents.updateStatus(document.id, status);
+      if (isApiEnabled) {
+        await api.documents.updateStatus(document.id, status);
+      } else {
+        await updateKycDocumentStatus(document.id, status, user.name);
+      }
       await refreshDocuments();
       setNotice({ color: 'success', text: `Document ${status.toLowerCase()}.` }); showSuccess(`Document ${status.toLowerCase()} successfully.`);
     } catch (error) {
@@ -200,7 +237,7 @@ export default function KycDocumentsManagement({ user }) {
   const downloadDocument = async (document) => {
     let blob = document.fileBlob;
     try {
-      blob = await api.documents.download(document.id);
+      if (isApiEnabled) blob = await api.documents.download(document.id);
     } catch (error) {
       console.error('Download error:', error);
     }
@@ -225,7 +262,7 @@ export default function KycDocumentsManagement({ user }) {
     setPreviewError('');
     setPreviewLoading(true);
     try {
-      const blob = document.fileBlob || await api.documents.download(document.id);
+      const blob = document.fileBlob || (isApiEnabled ? await api.documents.download(document.id) : null);
       if (requestId !== previewRequestRef.current) return;
       if (!blob) throw new Error('The document file is unavailable.');
       const url = URL.createObjectURL(blob);
@@ -250,7 +287,11 @@ export default function KycDocumentsManagement({ user }) {
     setBusy(true);
     setNotice(null);
     try {
-      await api.documents.remove(document.id);
+      if (isApiEnabled) {
+        await api.documents.remove(document.id);
+      } else {
+        await deleteKycDocument(document.id);
+      }
       await refreshDocuments();
       setNotice({ color: 'success', text: 'Document deleted.' }); showSuccess('Document deleted successfully.');
       setDocToDelete(null);

@@ -348,21 +348,164 @@ router.post('/:id/email', allowRoles(...staffRoles), ah(async (req, res) => {
 }));
 
 router.patch('/:id', allowRoles(...staffRoles), ah(async (req, res) => {
-  const { status, totalAmount, amount, dueDate, notes } = req.body;
-  const val = totalAmount || (amount ? Number(String(amount).replace(/[^\d.]/g, '')) : null);
-  const result = await pool.query(
-    `UPDATE invoices
-     SET status=COALESCE($2, status),
-         total_amount=COALESCE($3, total_amount),
-         due_date=COALESCE($4, due_date),
-         notes=COALESCE($5, notes),
-         updated_at=NOW()
-     WHERE id::text = $1 OR invoice_number = $1
-     RETURNING *`,
-    [req.params.id, status ? String(status).toUpperCase() : null, val, dueDate, notes]
-  );
-  if (!result.rowCount) return res.status(404).json({ error: 'Invoice not found.' });
-  res.json({ data: result.rows[0] });
+  const u = req.user;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const invoiceResult = await client.query(
+      `SELECT * FROM invoices
+       WHERE (id::text = $1 OR invoice_number = $1)
+         AND ($2 = 'SUPER_ADMIN' OR branch_id = $3)
+       FOR UPDATE`,
+      [req.params.id, u.role, u.branch_id]
+    );
+    if (!invoiceResult.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Invoice not found.' });
+    }
+
+    const current = invoiceResult.rows[0];
+    const body = req.body || {};
+    const branch = u.role === 'SUPER_ADMIN' && (body.branchId || body.branch)
+      ? await findInvoiceBranch(body.branchId || body.branch)
+      : await findInvoiceBranch(current.branch_id);
+    if (!branch) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Select an active branch for the invoice.' });
+    }
+
+    let customerId = body.customerId || current.customer_id;
+    if (body.customer && !body.customerId) {
+      const customerScope = u.role === 'SUPER_ADMIN' ? '' : ' AND branch_id=$2';
+      const customerParams = u.role === 'SUPER_ADMIN'
+        ? [body.customer]
+        : [body.customer, branch.id];
+      const customerMatch = await client.query(
+        `SELECT id FROM customers
+         WHERE (id::text=$1 OR full_name ILIKE $1 OR email ILIKE $1)${customerScope}
+         LIMIT 1`,
+        customerParams
+      );
+      customerId = customerMatch.rows[0]?.id;
+    }
+    const customerScope = u.role === 'SUPER_ADMIN' ? '' : ' AND branch_id=$2';
+    const customerParams = u.role === 'SUPER_ADMIN' ? [customerId] : [customerId, branch.id];
+    const customerResult = await client.query(
+      `SELECT id FROM customers WHERE id=$1${customerScope}`,
+      customerParams
+    );
+    if (!customerResult.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Select a customer you are authorized to use.' });
+    }
+
+    let items = current.items || [];
+    let subtotal = Number(body.subtotal ?? current.subtotal);
+    let taxAmount = Number(body.taxAmount ?? current.tax_amount);
+    let totalAmount = Number(body.totalAmount ?? body.amount ?? current.total_amount);
+    if (body.items !== undefined) {
+      if (!Array.isArray(body.items)) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Invoice items must be an array.' });
+      }
+      if (body.items.length) {
+        const inventoryIds = [...new Set(body.items.map((item) => String(item?.inventoryItemId || '')))];
+        const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        if (inventoryIds.some((id) => !uuidPattern.test(id))) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({ error: 'Every invoice line must reference a valid inventory item.' });
+        }
+        const inventoryResult = await client.query(
+          `SELECT item.inventory_item_id AS id,item.name,item.description,item.hsn_sac,item.unit,item.tax_percent
+           FROM branch_inventory_items item
+           WHERE item.inventory_item_id=ANY($1::uuid[]) AND item.branch_id=$2
+             AND item.is_active=TRUE AND item.sellable=TRUE`,
+          [inventoryIds, branch.id]
+        );
+        if (inventoryResult.rowCount !== inventoryIds.length) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({ error: 'One or more invoice products are unavailable.' });
+        }
+        const inventoryById = new Map(inventoryResult.rows.map((item) => [item.id, item]));
+        items = body.items.map((line) => {
+          const inventoryItem = inventoryById.get(String(line.inventoryItemId));
+          const quantity = Number(line.quantity);
+          const unitRate = Number(line.unitRate ?? line.rate);
+          const name = String(line.name || inventoryItem.name).trim();
+          const description = String(line.description || '').trim();
+          if (!Number.isFinite(quantity) || quantity <= 0 ||
+              !Number.isFinite(unitRate) || unitRate < 0 ||
+              !name || name.length > 180 || description.length > 1000) {
+            throw Object.assign(new Error('Invoice line details are invalid.'), { status: 400 });
+          }
+          const lineSubtotal = Number((unitRate * quantity).toFixed(2));
+          const lineTax = Number((lineSubtotal * Number(inventoryItem.tax_percent) / 100).toFixed(2));
+          return {
+            inventoryItemId: inventoryItem.id,
+            name,
+            description,
+            hsn_sac: inventoryItem.hsn_sac,
+            unit: inventoryItem.unit,
+            quantity,
+            unitRate,
+            taxPercent: Number(inventoryItem.tax_percent),
+            subtotal: lineSubtotal,
+            taxAmount: lineTax,
+            total: Number((lineSubtotal + lineTax).toFixed(2)),
+          };
+        });
+        subtotal = Number(items.reduce((sum, item) => sum + item.subtotal, 0).toFixed(2));
+        taxAmount = Number(items.reduce((sum, item) => sum + item.taxAmount, 0).toFixed(2));
+        totalAmount = Number((subtotal + taxAmount).toFixed(2));
+      } else {
+        items = [];
+      }
+    }
+
+    const paidAmount = Number(body.paidAmount ?? current.paid_amount);
+    if (![subtotal, taxAmount, totalAmount, paidAmount].every(Number.isFinite) ||
+        subtotal < 0 || taxAmount < 0 || totalAmount < 0 || paidAmount < 0 || paidAmount > totalAmount) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Invoice amounts must be valid non-negative values, and payment cannot exceed the invoice total.' });
+    }
+
+    const issueDate = body.date ?? current.issue_date;
+    const dueDate = body.dueDate ?? current.due_date;
+    const status = body.status
+      ? String(body.status).toUpperCase()
+      : paidAmount >= totalAmount && totalAmount > 0
+        ? 'PAID'
+        : 'PENDING';
+    const updated = await client.query(
+      `UPDATE invoices
+       SET customer_id=$2, branch_id=$3, issue_date=$4, due_date=$5,
+           subtotal=$6, tax_amount=$7, total_amount=$8, paid_amount=$9,
+           status=$10, notes=$11, items=$12::jsonb, updated_at=NOW()
+       WHERE id=$1
+       RETURNING *`,
+      [
+        current.id,
+        customerId,
+        branch.id,
+        issueDate,
+        dueDate,
+        subtotal,
+        taxAmount,
+        totalAmount,
+        paidAmount,
+        status,
+        body.notes !== undefined ? (body.notes || null) : current.notes,
+        JSON.stringify(items),
+      ]
+    );
+    await client.query('COMMIT');
+    res.json({ data: updated.rows[0] });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 }));
 
 module.exports = router;
