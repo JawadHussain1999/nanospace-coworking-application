@@ -12,6 +12,7 @@ import { setDemoDataLoaded } from '../store/slices/appSlice';
 import { readDemoJson, writeDemoJson } from '../services/demoStorage';
 import { isApiEnabled } from '../services/api';
 import 'bootstrap/dist/css/bootstrap.min.css';
+import 'react-datepicker/dist/react-datepicker.css';
 import 'react-toastify/dist/ReactToastify.css';
 import '../styles/globals.css';
 import { AuthProvider } from '../context/AuthContext';
@@ -62,6 +63,32 @@ function AppContent({ Component, pageProps }) {
   const workspace = useSelector((state) => state.workspace);
   const demoDataLoaded = useSelector((state) => state.app.demoDataLoaded);
   const [routeLoading, setRouteLoading] = useState(false);
+
+  useEffect(() => {
+    const disableAutocomplete = (node) => {
+      if (!(node instanceof HTMLElement)) return;
+
+      const forms = node.matches('form') ? [node] : [];
+      forms.push(...node.querySelectorAll('form'));
+      forms.forEach((form) => form.setAttribute('autocomplete', 'off'));
+
+      node.querySelectorAll('input:not([type="hidden"]), textarea, select')
+        .forEach((field) => field.setAttribute('autocomplete', 'off'));
+      if (node.matches('input:not([type="hidden"]), textarea, select')) {
+        node.setAttribute('autocomplete', 'off');
+      }
+    };
+
+    disableAutocomplete(document.body);
+    const observer = new MutationObserver((mutations) => {
+      mutations.forEach((mutation) => {
+        mutation.addedNodes.forEach(disableAutocomplete);
+      });
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     let showLoaderTimeout;

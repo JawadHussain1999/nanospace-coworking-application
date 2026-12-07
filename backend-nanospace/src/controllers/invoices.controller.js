@@ -141,7 +141,16 @@ router.get('/:id/pdf', ah(async (req, res) => {
 
 router.post('/', allowRoles(...staffRoles), ah(async (req, res) => {
   const u = req.user;
-  const { customerId, customer, branchId, branch, dueDate, date, totalAmount, amount, subtotal: requestedSubtotal, taxAmount: requestedTax, paidAmount: requestedPaidAmount, items: requestedItems, status = 'PENDING', notes } = req.body;
+  const { customerId, customer, branchId, branch, dueDate, date, totalAmount, amount, subtotal: requestedSubtotal, taxAmount: requestedTax, taxRate, taxMode = 'CGST_SGST', paidAmount: requestedPaidAmount, items: requestedItems, status = 'PENDING', notes } = req.body;
+  const normalizedTaxMode = String(taxMode).toUpperCase();
+  const normalizedTaxRate = taxRate === undefined ? null : Number(taxRate);
+  if (!['CGST_SGST', 'IGST'].includes(normalizedTaxMode)) {
+    return res.status(400).json({ error: 'taxMode must be CGST_SGST or IGST.' });
+  }
+  if (normalizedTaxRate !== null &&
+      (!Number.isFinite(normalizedTaxRate) || normalizedTaxRate < 0 || normalizedTaxRate > 100)) {
+    return res.status(400).json({ error: 'taxRate must be between 0 and 100.' });
+  }
 
   const invoiceBranch = await findInvoiceBranch(u.role === 'SUPER_ADMIN' ? (branchId || branch) : u.branch_id);
   if (!invoiceBranch) return res.status(400).json({ error: 'Select an active branch to create the invoice.' });
@@ -212,7 +221,7 @@ router.post('/', allowRoles(...staffRoles), ah(async (req, res) => {
         unit: inventoryItem.unit,
         quantity,
         unitRate,
-        taxPercent: Number(inventoryItem.tax_percent),
+        taxPercent: normalizedTaxRate ?? Number(inventoryItem.tax_percent),
         subtotal: Number((unitRate * quantity).toFixed(2)),
       };
     });
@@ -227,10 +236,15 @@ router.post('/', allowRoles(...staffRoles), ah(async (req, res) => {
   const tax = invoiceItems.length
     ? Number(invoiceItems.reduce((sum, item) =>
       sum + Number((item.subtotal * item.taxPercent / 100).toFixed(2)), 0).toFixed(2))
-    : Number(Number(requestedTax ?? 0).toFixed(2));
+    : normalizedTaxRate !== null
+      ? Number((subtotal * normalizedTaxRate / 100).toFixed(2))
+      : Number(Number(requestedTax ?? 0).toFixed(2));
   const total = invoiceItems.length
     ? Number((subtotal + tax).toFixed(2))
-    : Number(totalAmount ?? (typeof amount === 'string' ? amount.replace(/[^\d.]/g, '') : amount) ?? subtotal + tax);
+    : normalizedTaxRate !== null
+      ? Number((subtotal + tax).toFixed(2))
+      : Number(totalAmount ?? (typeof amount === 'string' ? amount.replace(/[^\d.]/g, '') : amount) ?? subtotal + tax);
+  const storedTaxRate = normalizedTaxRate ?? Number(subtotal ? (tax / subtotal * 100).toFixed(2) : 18);
   const paid = Number(requestedPaidAmount ?? 0);
   if (invoiceItems.length) {
     invoiceItems = invoiceItems.map((item) => {
@@ -255,10 +269,10 @@ router.post('/', allowRoles(...staffRoles), ah(async (req, res) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`invoice:${invoiceBranch.id}`]);
     const num = await getNextInvoiceNumber(client, invoiceBranch);
     result = await client.query(
-      `INSERT INTO invoices(invoice_number, customer_id, branch_id, issue_date, due_date, subtotal, tax_amount, total_amount, paid_amount, status, notes, items)
-       VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
+      `INSERT INTO invoices(invoice_number, customer_id, branch_id, issue_date, due_date, subtotal, tax_amount, tax_rate, tax_mode, total_amount, paid_amount, status, notes, items)
+       VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb)
        RETURNING *`,
-      [num, custId, invoiceBranch.id, issueDate, dDate, subtotal, tax, total, paid, paid >= total && total > 0 ? 'PAID' : String(status).toUpperCase(), notes || null, JSON.stringify(invoiceItems)]
+      [num, custId, invoiceBranch.id, issueDate, dDate, subtotal, tax, storedTaxRate, normalizedTaxMode, total, paid, paid >= total && total > 0 ? 'PAID' : String(status).toUpperCase(), notes || null, JSON.stringify(invoiceItems)]
     );
     await client.query('COMMIT');
   } catch (error) {
@@ -366,6 +380,16 @@ router.patch('/:id', allowRoles(...staffRoles), ah(async (req, res) => {
 
     const current = invoiceResult.rows[0];
     const body = req.body || {};
+    const taxMode = String(body.taxMode ?? current.tax_mode ?? 'CGST_SGST').toUpperCase();
+    const taxRate = body.taxRate === undefined ? Number(current.tax_rate ?? 18) : Number(body.taxRate);
+    if (!['CGST_SGST', 'IGST'].includes(taxMode)) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'taxMode must be CGST_SGST or IGST.' });
+    }
+    if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'taxRate must be between 0 and 100.' });
+    }
     const branch = u.role === 'SUPER_ADMIN' && (body.branchId || body.branch)
       ? await findInvoiceBranch(body.branchId || body.branch)
       : await findInvoiceBranch(current.branch_id);
@@ -403,6 +427,11 @@ router.patch('/:id', allowRoles(...staffRoles), ah(async (req, res) => {
     let subtotal = Number(body.subtotal ?? current.subtotal);
     let taxAmount = Number(body.taxAmount ?? current.tax_amount);
     let totalAmount = Number(body.totalAmount ?? body.amount ?? current.total_amount);
+    if (body.taxRate !== undefined && body.taxAmount === undefined &&
+        (!Array.isArray(body.items) || body.items.length === 0)) {
+      taxAmount = Number((subtotal * taxRate / 100).toFixed(2));
+      totalAmount = Number((subtotal + taxAmount).toFixed(2));
+    }
     if (body.items !== undefined) {
       if (!Array.isArray(body.items)) {
         await client.query('ROLLBACK');
@@ -439,7 +468,8 @@ router.patch('/:id', allowRoles(...staffRoles), ah(async (req, res) => {
             throw Object.assign(new Error('Invoice line details are invalid.'), { status: 400 });
           }
           const lineSubtotal = Number((unitRate * quantity).toFixed(2));
-          const lineTax = Number((lineSubtotal * Number(inventoryItem.tax_percent) / 100).toFixed(2));
+          const lineTaxRate = body.taxRate === undefined ? Number(inventoryItem.tax_percent) : taxRate;
+          const lineTax = Number((lineSubtotal * lineTaxRate / 100).toFixed(2));
           return {
             inventoryItemId: inventoryItem.id,
             name,
@@ -448,7 +478,7 @@ router.patch('/:id', allowRoles(...staffRoles), ah(async (req, res) => {
             unit: inventoryItem.unit,
             quantity,
             unitRate,
-            taxPercent: Number(inventoryItem.tax_percent),
+            taxPercent: lineTaxRate,
             subtotal: lineSubtotal,
             taxAmount: lineTax,
             total: Number((lineSubtotal + lineTax).toFixed(2)),
@@ -479,8 +509,9 @@ router.patch('/:id', allowRoles(...staffRoles), ah(async (req, res) => {
     const updated = await client.query(
       `UPDATE invoices
        SET customer_id=$2, branch_id=$3, issue_date=$4, due_date=$5,
-           subtotal=$6, tax_amount=$7, total_amount=$8, paid_amount=$9,
-           status=$10, notes=$11, items=$12::jsonb, updated_at=NOW()
+           subtotal=$6, tax_amount=$7, tax_rate=$8, tax_mode=$9,
+           total_amount=$10, paid_amount=$11, status=$12,
+           notes=$13, items=$14::jsonb, updated_at=NOW()
        WHERE id=$1
        RETURNING *`,
       [
@@ -491,6 +522,8 @@ router.patch('/:id', allowRoles(...staffRoles), ah(async (req, res) => {
         dueDate,
         subtotal,
         taxAmount,
+        taxRate,
+        taxMode,
         totalAmount,
         paidAmount,
         status,

@@ -431,6 +431,18 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
                     <div
                       key={notification.id}
                       className={`notification-item-card p-3 border-bottom ${!notification.read ? 'unread-bg' : ''}`}
+                      role={destination ? 'link' : undefined}
+                      tabIndex={destination ? 0 : undefined}
+                      aria-label={destination
+                        ? `${notification.title || notification.subject || 'Notification'} — ${destination.label}`
+                        : undefined}
+                      onClick={destination ? () => openNotification(notification) : undefined}
+                      onKeyDown={destination ? (event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          openNotification(notification);
+                        }
+                      } : undefined}
                     >
                       <div className="notification-card-heading d-flex align-items-start justify-content-between gap-2 mb-1">
                         <strong className="notification-card-title text-dark">
@@ -454,7 +466,10 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
                               color="link"
                               size="sm"
                               className="notification-action notification-open-action p-0 text-decoration-none small fw-semibold"
-                              onClick={() => openNotification(notification)}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                openNotification(notification);
+                              }}
                             >
                               <FiArrowUpRight aria-hidden="true" />
                               {destination.label}
@@ -464,7 +479,10 @@ export default function Topbar({ user, darkMode, onToggleTheme, onMenu, onLogout
                             color="link"
                             size="sm"
                             className="notification-action notification-dismiss-action p-0 text-decoration-none small"
-                            onClick={() => deleteNotification(notification)}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              deleteNotification(notification);
+                            }}
                             title="Dismiss notification"
                           >
                             Dismiss

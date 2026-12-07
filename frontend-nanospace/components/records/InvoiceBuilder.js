@@ -95,6 +95,8 @@ export default function InvoiceBuilder({ user, invoiceId = '' }) {
   const [inventorySort, setInventorySort] = useState('id');
   const [activeInvoiceItemKey, setActiveInvoiceItemKey] = useState(null);
   const [paymentMode, setPaymentMode] = useState('unpaid');
+  const [taxMode, setTaxMode] = useState('CGST_SGST');
+  const [taxRate, setTaxRate] = useState('18');
   const [form, setForm] = useState(() => {
     const today = new Date();
     const due = new Date(today);
@@ -118,10 +120,10 @@ export default function InvoiceBuilder({ user, invoiceId = '' }) {
   const selectedCustomer = customers.find((customer) => String(getCustomerId(customer)) === String(form.customerId));
   const subtotal = useMemo(() => Number(items.reduce((sum, item) =>
     sum + (Number(item.quantity) || 0) * (Number(item.rate) || 0), 0).toFixed(2)), [items]);
-  const tax = Number(items.reduce((sum, item) => {
-    const lineSubtotal = (Number(item.quantity) || 0) * (Number(item.rate) || 0);
-    return sum + Number((lineSubtotal * (Number(item.taxPercent) || 0) / 100).toFixed(2));
-  }, 0).toFixed(2));
+  const parsedTaxRate = Number(taxRate);
+  const tax = Number((subtotal * (Number.isFinite(parsedTaxRate) ? parsedTaxRate : 0) / 100).toFixed(2));
+  const cgst = Number((tax / 2).toFixed(2));
+  const sgst = Number((tax - cgst).toFixed(2));
   const total = Number((subtotal + tax).toFixed(2));
   const paidAmount = paymentMode === 'paid'
     ? total
@@ -203,6 +205,10 @@ export default function InvoiceBuilder({ user, invoiceId = '' }) {
         setInvoiceNumber(invoice.invoice_number || invoice.id || invoiceId);
         setExistingPaidAmount(paid);
         setPaymentMode(paid >= totalAmount && totalAmount > 0 ? 'paid' : paid > 0 ? 'partial' : 'unpaid');
+        setTaxMode('CGST_SGST');
+        setTaxRate(String(invoice.tax_rate ?? (Number(invoice.subtotal) > 0
+          ? Number((Number(invoice.tax_amount || 0) / Number(invoice.subtotal) * 100).toFixed(2))
+          : 18)));
         setForm({
           customerId: String(invoice.customer_id || invoice.customerId || invoice.customer?.id || getCustomerId(matchingCustomer) || ''),
           date: String(invoice.date || invoice.issue_date || '').slice(0, 10),
@@ -381,6 +387,7 @@ export default function InvoiceBuilder({ user, invoiceId = '' }) {
     if (items.some((item) => !String(item.name || '').trim())) nextErrors.item = 'Enter a product name for every invoice line.';
     if (items.some((item) => !Number.isFinite(Number(item.quantity)) || Number(item.quantity) <= 0)) nextErrors.quantity = 'Enter a quantity greater than zero for every item.';
     if (items.some((item) => item.rate === '' || !Number.isFinite(Number(item.rate)) || Number(item.rate) < 0)) nextErrors.rate = 'Enter a valid non-negative unit price for every item.';
+    if (!Number.isFinite(parsedTaxRate) || parsedTaxRate < 0 || parsedTaxRate > 100) nextErrors.taxRate = 'Enter a GST rate between 0 and 100%.';
     if (total <= 0) nextErrors.item = 'Invoice total must be greater than zero.';
     if (Object.keys(nextErrors).length) {
       setErrors(nextErrors);
@@ -401,6 +408,8 @@ export default function InvoiceBuilder({ user, invoiceId = '' }) {
       dueDate: form.dueDate,
       subtotal,
       taxAmount: tax,
+      taxRate: parsedTaxRate,
+      taxMode,
       totalAmount: total,
       paidAmount,
       status: paidAmount >= total ? 'PAID' : 'PENDING',
@@ -410,7 +419,7 @@ export default function InvoiceBuilder({ user, invoiceId = '' }) {
         name: item.name.trim(),
         description: item.description,
         unitRate: Number(item.rate),
-        taxPercent: Number(item.taxPercent) || 0,
+        taxPercent: parsedTaxRate,
       })),
       notes,
     };
@@ -443,6 +452,8 @@ export default function InvoiceBuilder({ user, invoiceId = '' }) {
           total_amount: total,
           subtotal,
           tax_amount: tax,
+          tax_rate: record.taxRate,
+          tax_mode: taxMode,
           paid_amount: paidAmount,
           customer_name: record.customer,
           amount: money(total),
@@ -680,11 +691,42 @@ export default function InvoiceBuilder({ user, invoiceId = '' }) {
                   </label>
                 ))}
               </fieldset>
+              <div className="quote-tax-settings">
+                <FormGroup>
+                  <Label for="invoice-builder-tax-mode">Tax treatment</Label>
+                  <Input
+                    id="invoice-builder-tax-mode"
+                    type="select"
+                    value={taxMode}
+                    onChange={(event) => setTaxMode(event.target.value)}
+                  >
+                    <option value="CGST_SGST">Intra-state: CGST + SGST</option>
+                  </Input>
+                </FormGroup>
+                <FormGroup>
+                  <Label for="invoice-builder-tax-rate">GST rate (%)</Label>
+                  <Input
+                    id="invoice-builder-tax-rate"
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.01"
+                    value={taxRate}
+                    invalid={Boolean(errors.taxRate)}
+                    onChange={(event) => {
+                      setTaxRate(event.target.value);
+                      if (errors.taxRate) setErrors((current) => ({ ...current, taxRate: null }));
+                    }}
+                  />
+                  {errors.taxRate && <FormFeedback>{errors.taxRate}</FormFeedback>}
+                </FormGroup>
+              </div>
               {selectedCustomer && <div className="invoice-builder-customer-note"><strong>{getCustomerName(selectedCustomer)}</strong><span>{[getCustomerCompany(selectedCustomer), selectedCustomer.email, selectedCustomer.phone].filter(Boolean).join(' · ')}</span></div>}
             </div>
             <div className="quote-total-panel">
               <div><span>Subtotal</span><strong>{money(subtotal)}</strong></div>
-              <div><span>GST (18%)</span><strong>{money(tax)}</strong></div>
+              <div><span>CGST ({(parsedTaxRate || 0) / 2}%)</span><strong>{money(cgst)}</strong></div>
+              <div><span>SGST ({(parsedTaxRate || 0) / 2}%)</span><strong>{money(sgst)}</strong></div>
               <div className="quote-total-grand"><span>Total</span><strong>{money(total)}</strong></div>
               <div><span>Payment received</span><strong>{money(paidAmount)}</strong></div>
               <div><span>Balance due</span><strong>{money(Math.max(0, total - paidAmount))}</strong></div>

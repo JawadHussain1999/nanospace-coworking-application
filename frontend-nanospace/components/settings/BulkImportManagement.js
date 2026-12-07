@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import * as XLSX from '@e965/xlsx';
 import { Alert, Button, Card, CardBody, Input, Label, Spinner } from 'reactstrap';
+import { FiSearch } from 'react-icons/fi';
 import { api, getApiCollection, getApiErrorMessage, isApiEnabled } from '../../services/api';
 
 const IMPORT_TYPES = {
@@ -531,6 +532,8 @@ export default function BulkImportManagement({ user }) {
   const [rows, setRows] = useState([]);
   const [fileName, setFileName] = useState('');
   const [results, setResults] = useState([]);
+  const [previewSearch, setPreviewSearch] = useState('');
+  const [resultSearch, setResultSearch] = useState('');
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -540,11 +543,27 @@ export default function BulkImportManagement({ user }) {
       ? Object.keys(IMPORT_TYPES)
       : Object.keys(IMPORT_TYPES).filter((entry) => entry !== 'inventory')
   ), [user?.role]);
+  const filteredPreviewRows = useMemo(() => {
+    const query = previewSearch.trim().toLowerCase();
+    if (!query) return rows;
+    return rows.filter((row) => IMPORT_TYPES[type].fields.some((field) => (
+      readField(row, field).toLowerCase().includes(query)
+    )));
+  }, [previewSearch, rows, type]);
+  const filteredResults = useMemo(() => {
+    const query = resultSearch.trim().toLowerCase();
+    if (!query) return results;
+    return results.filter((result) => (
+      [result.row, result.status, result.message].some((value) => String(value).toLowerCase().includes(query))
+    ));
+  }, [resultSearch, results]);
 
   const chooseType = (nextType) => {
     setType(nextType);
     setRows([]);
     setResults([]);
+    setPreviewSearch('');
+    setResultSearch('');
     setNotice(null);
     setFileName('');
   };
@@ -553,6 +572,8 @@ export default function BulkImportManagement({ user }) {
     const file = event.target.files?.[0];
     setRows([]);
     setResults([]);
+    setPreviewSearch('');
+    setResultSearch('');
     setNotice(null);
     setFileName(file?.name || '');
     if (!file) return;
@@ -578,6 +599,7 @@ export default function BulkImportManagement({ user }) {
     setBusy(true);
     setProgress(0);
     setResults([]);
+    setResultSearch('');
     setNotice(null);
 
     try {
@@ -667,16 +689,27 @@ export default function BulkImportManagement({ user }) {
           {rows.length > 0 && (
             <div className="mt-4">
               <div className="d-flex justify-content-between align-items-center gap-3 mb-2">
-                <strong>Preview ({rows.length} rows)</strong>
+                <strong>Preview ({filteredPreviewRows.length} of {rows.length} rows)</strong>
                 <Button color="primary" onClick={runImport} disabled={busy}>
                   {busy ? <><Spinner size="sm" className="me-2" />Importing {progress}%</> : `Import ${rows.length} records`}
                 </Button>
               </div>
+              <label className="table-search data-table-search mb-2">
+                <FiSearch size={16} aria-hidden="true" />
+                <Input
+                  type="search"
+                  bsSize="sm"
+                  value={previewSearch}
+                  onChange={(event) => setPreviewSearch(event.target.value)}
+                  placeholder="Search preview rows..."
+                  aria-label="Search preview rows"
+                />
+              </label>
               <div className="table-responsive">
                 <table className="table table-sm table-bordered align-middle">
                   <thead><tr>{IMPORT_TYPES[type].fields.map((field) => <th key={field}>{field}</th>)}</tr></thead>
                   <tbody>
-                    {rows.slice(0, 8).map((row, index) => (
+                    {filteredPreviewRows.slice(0, 8).map((row, index) => (
                       <tr key={index}>
                         {IMPORT_TYPES[type].fields.map((field) => (
                           <td key={field} className="text-truncate" style={{ maxWidth: 240 }}>
@@ -685,7 +718,8 @@ export default function BulkImportManagement({ user }) {
                         ))}
                       </tr>
                     ))}
-                    {rows.length > 8 && <tr><td colSpan={IMPORT_TYPES[type].fields.length} className="text-center text-muted">And {rows.length - 8} more rows…</td></tr>}
+                    {!filteredPreviewRows.length && <tr><td colSpan={IMPORT_TYPES[type].fields.length} className="text-center text-muted">No preview rows match your search.</td></tr>}
+                    {filteredPreviewRows.length > 8 && <tr><td colSpan={IMPORT_TYPES[type].fields.length} className="text-center text-muted">And {filteredPreviewRows.length - 8} more matching rows…</td></tr>}
                   </tbody>
                 </table>
               </div>
@@ -696,18 +730,32 @@ export default function BulkImportManagement({ user }) {
 
           {results.length > 0 && (
             <div className="mt-4">
-              <h2 className="h5">Import results</h2>
+              <div className="d-flex justify-content-between align-items-center gap-3 mb-2">
+                <h2 className="h5 mb-0">Import results ({filteredResults.length} of {results.length})</h2>
+                <label className="table-search data-table-search">
+                  <FiSearch size={16} aria-hidden="true" />
+                  <Input
+                    type="search"
+                    bsSize="sm"
+                    value={resultSearch}
+                    onChange={(event) => setResultSearch(event.target.value)}
+                    placeholder="Search results..."
+                    aria-label="Search import results"
+                  />
+                </label>
+              </div>
               <div className="table-responsive" style={{ maxHeight: 420 }}>
                 <table className="table table-sm table-striped align-middle">
                   <thead><tr><th>File row</th><th>Status</th><th>Details</th></tr></thead>
                   <tbody>
-                    {results.map((result) => (
+                    {filteredResults.map((result) => (
                       <tr key={result.row}>
                         <td>{result.row}</td>
                         <td>{result.status}</td>
                         <td>{result.message}</td>
                       </tr>
                     ))}
+                    {!filteredResults.length && <tr><td colSpan="3" className="text-center text-muted">No import results match your search.</td></tr>}
                   </tbody>
                 </table>
               </div>

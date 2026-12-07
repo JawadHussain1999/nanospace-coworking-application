@@ -66,7 +66,7 @@ const dataByPath = {
   '/workspace': { title: 'Floor Studio', desc: 'Create and manage floor layouts for every branch and floor.', action: null, cols: [], rows: [] },
   '/employees': { title: 'Employees', desc: 'Manage team members and branch assignments.', action: 'Add employee', cols: [{key:'name',label:'Employee'},{key:'email',label:'Email'},{key:'branch',label:'Branch'},{key:'role',label:'Role'},{key:'status',label:'Status',render:(v)=><StatusBadge status={v}/> }], rows: [] },
   '/attendance': { title: 'Attendance', desc: 'Review attendance and working hours.', action: 'Export attendance', cols: [{key:'name',label:'Employee'},{key:'branch',label:'Branch'},{key:'date',label:'Date'},{key:'checkin',label:'Check in'},{key:'checkout',label:'Check out'},{key:'status',label:'Status',render:(v)=><StatusBadge status={v}/> }], rows: [] },
-  '/leave': { title: 'Leave Management', desc: 'Review leave requests and balances.', action: 'Apply for leave', cols: [{key:'name',label:'Employee'},{key:'branch',label:'Branch'},{key:'type',label:'Leave type'},{key:'dates',label:'Dates'},{key:'days',label:'Days'},{key:'status',label:'Status',render:(v)=><StatusBadge status={v}/> }], rows: [] },
+  '/leave': { title: 'Leave Management', desc: 'Review leave requests and balances.', action: 'Apply for leave', cols: [{key:'name',label:'Employee'},{key:'branch',label:'Branch'},{key:'type',label:'Leave type'},{key:'duration',label:'Duration',render:(v)=>({FULL_DAY:'Full day',FIRST_HALF:'First half',SECOND_HALF:'Second half'}[v] || v || 'Full day')},{key:'dates',label:'Dates'},{key:'days',label:'Days'},{key:'status',label:'Status',render:(v)=><StatusBadge status={v}/> }], rows: [] },
   '/payroll': { title: 'Payroll', desc: 'View salary statements and payroll processing.', action: 'Add payroll entry', cols: [{key:'name',label:'Employee'},{key:'branch',label:'Branch'},{key:'period',label:'Pay period'},{key:'amount',label:'Net salary'},{key:'date',label:'Pay date'},{key:'status',label:'Status',render:(v)=><StatusBadge status={v}/> }], rows: [] },
   '/reports': { title: 'Reports & Analytics', desc: 'Review revenue, bookings, expenses, occupancy, customers, employees and payroll reports.', action: 'Export report', cols: [{key:'report',label:'Report'},{key:'metric',label:'Metric'},{key:'current',label:'Current value'},{key:'branch',label:'Branch'},{key:'period',label:'Period'}], rows: [] },
   '/settings': { title: 'Users & Roles', desc: 'Manage user access and branch assignments.', action: 'Invite user', cols: [{key:'name',label:'Name'},{key:'email',label:'Email'},{key:'role',label:'Role'},{key:'branch',label:'Branch'},{key:'status',label:'Status',render:(v)=><StatusBadge status={v}/> }], rows: [] },
@@ -129,6 +129,8 @@ export default function PageContent({ path, user }) {
  const [invoiceSearchText, setInvoiceSearchText] = useState('');
  const [invoiceItems, setInvoiceItems] = useState([{ key: 'invoice-item-1', description: '', quantity: '1', rate: '' }]);
  const [invoicePaymentMode, setInvoicePaymentMode] = useState('unpaid');
+ const [invoiceTaxMode, setInvoiceTaxMode] = useState('CGST_SGST');
+ const [invoiceTaxRate, setInvoiceTaxRate] = useState('18');
  const [customerDocuments, setCustomerDocuments] = useState([]);
  const [customerDocumentsCustomer, setCustomerDocumentsCustomer] = useState(null);
  const [customerDocumentsOpen, setCustomerDocumentsOpen] = useState(false);
@@ -324,7 +326,10 @@ export default function PageContent({ path, user }) {
  }), [branch, customerTab, invoiceSearchText, isSuperAdmin, path, query, rows, user?.branch, user?.name, user?.role, workspaceRows]);
  const invoiceSubtotal = Number(invoiceItems.reduce((sum, item) =>
    sum + Math.max(0, Number(item.quantity) || 0) * Math.max(0, Number(item.rate) || 0), 0).toFixed(2));
- const invoiceTax = Number((invoiceSubtotal * 0.18).toFixed(2));
+ const parsedInvoiceTaxRate = Number(invoiceTaxRate);
+ const invoiceTax = Number((invoiceSubtotal * (Number.isFinite(parsedInvoiceTaxRate) ? parsedInvoiceTaxRate : 0) / 100).toFixed(2));
+ const invoiceCgst = Number((invoiceTax / 2).toFixed(2));
+ const invoiceSgst = Number((invoiceTax - invoiceCgst).toFixed(2));
  const invoiceTotal = Number((invoiceSubtotal + invoiceTax).toFixed(2));
  const invoicePaid = invoicePaymentMode === 'paid' ? invoiceTotal : 0;
  const invoiceCustomerName = (customer) => customer.full_name || customer.fullName || customer.name || customer.customer_name || customer.email || 'Customer';
@@ -340,6 +345,18 @@ export default function PageContent({ path, user }) {
    : visibleRows;
 
  const makeEmptyForm = () => {
+   if (path === '/leave') {
+     const today = new Date();
+     const localToday = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+     return {
+       type: 'Casual Leave',
+       startDate: localToday,
+       endDate: localToday,
+       duration: 'FULL_DAY',
+       reason: '',
+       status: 'Pending',
+     };
+   }
    if (path === '/finance') {
      return {
        customer: '',
@@ -383,6 +400,8 @@ export default function PageContent({ path, user }) {
    if (path === '/finance') {
      setInvoiceItems([{ key: `invoice-item-${Date.now()}`, description: '', quantity: '1', rate: '' }]);
      setInvoicePaymentMode('unpaid');
+     setInvoiceTaxMode('CGST_SGST');
+     setInvoiceTaxRate('18');
      setInvoiceCustomers(isApiEnabled ? [] : customers);
      if (isApiEnabled) {
        setInvoiceCustomerLoading(true);
@@ -430,8 +449,16 @@ export default function PageContent({ path, user }) {
    setEditingId(row._recordId);
    setFormErrors({});
    setGstinLookup({ status: 'idle', message: '', details: null });
+   const leaveDates = String(row.dates || '').split(/\s+to\s+/i);
    setForm({
      ...row,
+     ...(path === '/leave'
+       ? {
+         startDate: row.start_date || leaveDates[0] || '',
+         endDate: row.end_date || leaveDates[1] || leaveDates[0] || '',
+         duration: row.duration || row.leave_duration || 'FULL_DAY',
+       }
+       : {}),
      ...(path === '/customers'
        ? { advance_amount: row.customer_advance_amount ?? row.advance_amount }
        : {}),
@@ -444,12 +471,39 @@ export default function PageContent({ path, user }) {
    event.preventDefault();
    const errors = {};
    const record = { ...form };
+   if (path === '/leave') {
+     const validDurations = ['FULL_DAY', 'FIRST_HALF', 'SECOND_HALF'];
+     if (!record.startDate) errors.startDate = 'Select a start date.';
+     if (!record.endDate) errors.endDate = 'Select an end date.';
+     if (!validDurations.includes(record.duration)) errors.duration = 'Select a leave duration.';
+     if (record.startDate && record.endDate && record.startDate > record.endDate) {
+       errors.endDate = 'End date must be on or after the start date.';
+     }
+     if (record.duration !== 'FULL_DAY' && record.startDate !== record.endDate) {
+       errors.endDate = 'Half-day leave must be requested for a single date.';
+     }
+     if (!String(record.reason || '').trim()) errors.reason = 'Enter a reason for your leave request.';
+     if (record.startDate && record.endDate && record.startDate <= record.endDate) {
+       const start = new Date(`${record.startDate}T00:00:00Z`);
+       const end = new Date(`${record.endDate}T00:00:00Z`);
+       record.days = record.duration === 'FULL_DAY'
+         ? Math.round((end - start) / 86400000) + 1
+         : 0.5;
+       record.dates = record.startDate === record.endDate
+         ? record.startDate
+         : `${record.startDate} to ${record.endDate}`;
+     }
+     record.reason = String(record.reason || '').trim();
+   }
    if (path === '/finance' && !editingId) {
      const selectedCustomer = invoiceCustomers.find((item) => String(invoiceCustomerId(item)) === String(form.customerId));
      if (!selectedCustomer) errors.customer = 'Select a customer for this invoice.';
      if (invoiceItems.some((item) => !String(item.description).trim())) errors.item = 'Enter a description for every invoice item.';
      if (invoiceItems.some((item) => !Number(item.quantity) || Number(item.quantity) <= 0)) errors.quantity = 'Enter a quantity greater than zero for every item.';
      if (invoiceItems.some((item) => !Number.isFinite(Number(item.rate)) || Number(item.rate) < 0 || item.rate === '')) errors.rate = 'Enter a valid unit price for every item.';
+     if (!Number.isFinite(parsedInvoiceTaxRate) || parsedInvoiceTaxRate < 0 || parsedInvoiceTaxRate > 100) {
+       errors.taxRate = 'Enter a GST rate between 0 and 100%.';
+     }
      record.customer = selectedCustomer ? invoiceCustomerName(selectedCustomer) : '';
      record.customerId = form.customerId;
      record.branch = form.branch;
@@ -458,6 +512,8 @@ export default function PageContent({ path, user }) {
      record.totalAmount = invoiceTotal;
      record.subtotal = invoiceSubtotal;
      record.taxAmount = invoiceTax;
+     record.taxRate = parsedInvoiceTaxRate;
+     record.taxMode = invoiceTaxMode;
      record.paidAmount = invoicePaid;
      record.status = invoicePaid >= invoiceTotal && invoiceTotal > 0 ? 'PAID' : 'PENDING';
      const itemNotes = invoiceItems.map((item) =>
@@ -473,7 +529,9 @@ export default function PageContent({ path, user }) {
    config.cols.filter((col) => col.key !== 'id').forEach((col) => {
      const rawVal = record[col.key];
      const val = typeof rawVal === 'string' ? rawVal.trim() : rawVal;
-     if (['name', 'customer', 'issue', 'category'].includes(col.key) && (!val || val === '')) {
+     const requiredRecordField = ['name', 'customer', 'issue', 'category'].includes(col.key) &&
+       !(path === '/leave' && col.key === 'name');
+     if (requiredRecordField && (!val || val === '')) {
        errors[col.key] = `${col.label} is required.`;
      }
      if (path === '/branches' && col.key === 'code' && !val) {
@@ -555,6 +613,8 @@ export default function PageContent({ path, user }) {
            totalAmount: record.totalAmount,
            subtotal: record.subtotal,
            taxAmount: record.taxAmount,
+           taxRate: record.taxRate,
+           taxMode: record.taxMode,
            paidAmount: record.paidAmount,
            status: record.status,
            notes: record.notes,
@@ -1230,6 +1290,7 @@ export default function PageContent({ path, user }) {
              : 'No records match your search.'
          }
          pageSize={10}
+         searchable={false}
        />
      )}
    </Card>
@@ -1474,12 +1535,42 @@ export default function PageContent({ path, user }) {
                  </tbody>
                </table>
              </div>
-             <div className="invoice-create-item-actions"><Button color="light" type="button" onClick={() => setInvoiceItems((current) => [...current, { key: `invoice-item-${Date.now()}-${current.length}`, description: '', quantity: '1', rate: '' }])}><FiPlus /> Add line</Button><span>GST included in total at 18%</span></div>
+             <div className="invoice-create-item-actions"><Button color="light" type="button" onClick={() => setInvoiceItems((current) => [...current, { key: `invoice-item-${Date.now()}-${current.length}`, description: '', quantity: '1', rate: '' }])}><FiPlus /> Add line</Button><span>GST is added to the subtotal.</span></div>
            </div>
 
            <div className="invoice-create-summary">
              <section className="invoice-payment-section">
                <div className="invoice-payment-heading"><span className="invoice-payment-icon"><FiFileText /></span><div><strong>Payment at invoice creation</strong><small>Record an initial payment or leave the invoice unpaid.</small></div></div>
+               <div className="invoice-tax-settings">
+                 <FormGroup>
+                   <Label for="invoice-tax-mode">Tax treatment</Label>
+                   <Input
+                     id="invoice-tax-mode"
+                     type="select"
+                     value={invoiceTaxMode}
+                     onChange={(event) => setInvoiceTaxMode(event.target.value)}
+                   >
+                     <option value="CGST_SGST">Intra-state: CGST + SGST</option>
+                   </Input>
+                 </FormGroup>
+                 <FormGroup>
+                   <Label for="invoice-tax-rate">GST rate (%)</Label>
+                   <Input
+                     id="invoice-tax-rate"
+                     type="number"
+                     min="0"
+                     max="100"
+                     step="0.01"
+                     value={invoiceTaxRate}
+                     invalid={Boolean(formErrors.taxRate)}
+                     onChange={(event) => {
+                       setInvoiceTaxRate(event.target.value);
+                       if (formErrors.taxRate) setFormErrors((current) => ({ ...current, taxRate: null }));
+                     }}
+                   />
+                   {formErrors.taxRate && <FormFeedback>{formErrors.taxRate}</FormFeedback>}
+                 </FormGroup>
+               </div>
                <Label className="invoice-payment-label">Payment status</Label>
                <div className="invoice-payment-options">
                  {[['unpaid', 'Unpaid', 'No payment received'], ['paid', 'Fully paid', 'Complete payment']].map(([value, title, caption]) => (
@@ -1493,13 +1584,109 @@ export default function PageContent({ path, user }) {
              </section>
              <section className="invoice-create-totals">
                <div><span>Sub total</span><strong>{formatInvoiceMoney(invoiceSubtotal)}</strong></div>
-               <div><span>GST (18%)</span><strong>{formatInvoiceMoney(invoiceTax)}</strong></div>
+               <div><span>CGST ({(parsedInvoiceTaxRate || 0) / 2}%)</span><strong>{formatInvoiceMoney(invoiceCgst)}</strong></div>
+               <div><span>SGST ({(parsedInvoiceTaxRate || 0) / 2}%)</span><strong>{formatInvoiceMoney(invoiceSgst)}</strong></div>
                <div className="invoice-grand-total"><span>Total</span><strong>{formatInvoiceMoney(invoiceTotal)}</strong></div>
                {invoicePaid > 0 && <div><span>Payment received</span><strong>{formatInvoiceMoney(invoicePaid)}</strong></div>}
                <div><span>Balance due</span><strong>{formatInvoiceMoney(invoiceTotal - invoicePaid)}</strong></div>
              </section>
            </div>
            <div className="modal-compact-form-actions d-flex justify-content-end gap-2 mt-3"><Button color="light" type="button" onClick={() => setModalOpen(false)}>Cancel</Button><Button color="primary" className="btn-primary-custom" type="submit" disabled={saving || invoiceCustomerLoading}>{saving ? 'Saving...' : 'Save invoice'}</Button></div>
+         </div>
+       ) : path === '/leave' ? (
+         <div className="record-leave-fields">
+             <FormGroup className="record-leave-field">
+               <Label for="record-leave-type">Leave type</Label>
+               <Input
+                 id="record-leave-type"
+                 type="select"
+                 value={form.type || 'Casual Leave'}
+                 onChange={(event) => setForm((current) => ({ ...current, type: event.target.value }))}
+               >
+                 {['Casual Leave', 'Sick Leave', 'Earned Leave', 'Unpaid Leave', 'Other'].map((type) => (
+                   <option key={type} value={type}>{type}</option>
+                 ))}
+               </Input>
+             </FormGroup>
+           <FormGroup className="record-leave-field">
+               <Label for="record-leave-duration">Leave duration</Label>
+               <Input
+                 id="record-leave-duration"
+                 type="select"
+                 value={form.duration || 'FULL_DAY'}
+                 invalid={Boolean(formErrors.duration)}
+                 onChange={(event) => {
+                   const duration = event.target.value;
+                   setForm((current) => ({
+                     ...current,
+                     duration,
+                     ...(duration !== 'FULL_DAY' ? { endDate: current.startDate } : {}),
+                   }));
+                   if (formErrors.duration) setFormErrors((current) => ({ ...current, duration: null }));
+                 }}
+               >
+                 <option value="FULL_DAY">Full day</option>
+                 <option value="FIRST_HALF">First half</option>
+                 <option value="SECOND_HALF">Second half</option>
+               </Input>
+               {formErrors.duration && <FormFeedback>{formErrors.duration}</FormFeedback>}
+             </FormGroup>
+           <FormGroup className="record-leave-field">
+               <Label for="record-leave-start-date">Start date</Label>
+               <Input
+                 id="record-leave-start-date"
+                 type="date"
+                 required
+                 invalid={Boolean(formErrors.startDate)}
+                 value={form.startDate || ''}
+                 onChange={(event) => {
+                   const startDate = event.target.value;
+                   setForm((current) => ({
+                     ...current,
+                     startDate,
+                     ...(current.duration !== 'FULL_DAY' ? { endDate: startDate } : {}),
+                   }));
+                   if (formErrors.startDate) setFormErrors((current) => ({ ...current, startDate: null }));
+                 }}
+               />
+               {formErrors.startDate && <FormFeedback>{formErrors.startDate}</FormFeedback>}
+             </FormGroup>
+           <FormGroup className="record-leave-field">
+               <Label for="record-leave-end-date">End date</Label>
+               <Input
+                 id="record-leave-end-date"
+                 type="date"
+                 required
+                 min={form.startDate || undefined}
+                 disabled={form.duration !== 'FULL_DAY'}
+                 invalid={Boolean(formErrors.endDate)}
+                 value={form.endDate || ''}
+                 onChange={(event) => {
+                   setForm((current) => ({ ...current, endDate: event.target.value }));
+                   if (formErrors.endDate) setFormErrors((current) => ({ ...current, endDate: null }));
+                 }}
+               />
+               {formErrors.endDate && <FormFeedback>{formErrors.endDate}</FormFeedback>}
+               {form.duration !== 'FULL_DAY' && <small className="text-muted">Half-day leave applies to a single date.</small>}
+             </FormGroup>
+           <FormGroup className="record-leave-field record-leave-reason">
+               <Label for="record-leave-reason">Reason</Label>
+               <Input
+                 id="record-leave-reason"
+                 type="textarea"
+                 rows="3"
+                 required
+                 maxLength="1000"
+                 invalid={Boolean(formErrors.reason)}
+                 value={form.reason || ''}
+                 onChange={(event) => {
+                   setForm((current) => ({ ...current, reason: event.target.value }));
+                   if (formErrors.reason) setFormErrors((current) => ({ ...current, reason: null }));
+                 }}
+                 placeholder="Add a short reason for your leave request"
+               />
+               {formErrors.reason && <FormFeedback>{formErrors.reason}</FormFeedback>}
+             </FormGroup>
          </div>
        ) : config.cols.filter((column) => column.key !== 'id' && column.form !== false).map((column) => {
          const key = column.key;

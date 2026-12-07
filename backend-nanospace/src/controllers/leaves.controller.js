@@ -3,6 +3,21 @@ const pool = require('../models/database.model');
 const ah = require('../utils/asyncHandler');
 const { allowRoles } = require('../middleware/auth');
 const staffRoles = ['SUPER_ADMIN', 'BRANCH_ADMIN', 'RECEPTION_ADMIN'];
+const leaveDurations = new Set(['FULL_DAY', 'FIRST_HALF', 'SECOND_HALF']);
+
+function isValidDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function getLeaveDates(startDate, endDate, dates) {
+  const parts = String(dates || '').split(/\s+to\s+/i);
+  return {
+    start: startDate || parts[0] || new Date().toISOString().slice(0, 10),
+    end: endDate || parts[1] || parts[0] || new Date().toISOString().slice(0, 10),
+  };
+}
 
 router.get('/', ah(async (req, res) => {
   const u = req.user;
@@ -30,6 +45,7 @@ router.get('/', ah(async (req, res) => {
     email: r.employee_email,
     branch: r.branch_name,
     type: r.leave_type,
+    duration: r.leave_duration || 'FULL_DAY',
     dates: r.start_date === r.end_date ? String(r.start_date).slice(0, 10) : `${String(r.start_date).slice(0, 10)} to ${String(r.end_date).slice(0, 10)}`,
   }));
 
@@ -54,6 +70,7 @@ router.get('/:id', ah(async (req, res) => {
       email: r.employee_email,
       branch: r.branch_name,
       type: r.leave_type,
+      duration: r.leave_duration || 'FULL_DAY',
       dates: r.start_date === r.end_date ? String(r.start_date).slice(0, 10) : `${String(r.start_date).slice(0, 10)} to ${String(r.end_date).slice(0, 10)}`,
     }
   });
@@ -61,17 +78,42 @@ router.get('/:id', ah(async (req, res) => {
 
 router.post('/', ah(async (req, res) => {
   const u = req.user;
-  const { leaveType, type, startDate, start, endDate, end, days = 1, reason, dates } = req.body;
+  const {
+    leaveType,
+    type,
+    startDate,
+    start,
+    endDate,
+    end,
+    days = 1,
+    reason,
+    dates,
+    duration = 'FULL_DAY',
+  } = req.body;
   const lType = leaveType || type || 'Casual Leave';
-  const sDate = startDate || start || (dates ? dates.split(' to ')[0] : new Date().toISOString().slice(0, 10));
-  const eDate = endDate || end || (dates ? dates.split(' to ')[1] || sDate : sDate);
+  const { start: sDate, end: eDate } = getLeaveDates(startDate || start, endDate || end, dates);
+  const leaveDuration = String(duration).toUpperCase();
+  if (!leaveDurations.has(leaveDuration)) {
+    return res.status(400).json({ error: 'Select a valid leave duration.' });
+  }
+  if (!isValidDate(sDate) || !isValidDate(eDate) || sDate > eDate) {
+    return res.status(400).json({ error: 'Select a valid leave date range.' });
+  }
+  if (leaveDuration !== 'FULL_DAY' && sDate !== eDate) {
+    return res.status(400).json({ error: 'Half-day leave must be requested for a single date.' });
+  }
+  const requestedDays = leaveDuration !== 'FULL_DAY'
+    ? 0.5
+    : startDate || endDate
+      ? Math.round((new Date(`${eDate}T00:00:00Z`) - new Date(`${sDate}T00:00:00Z`)) / 86400000) + 1
+      : Number(days) || 1;
   const branchId = u.branch_id || (await pool.query('SELECT id FROM branches LIMIT 1')).rows[0]?.id;
 
   const result = await pool.query(
-    `INSERT INTO leaves(user_id, branch_id, leave_type, start_date, end_date, days, reason, status)
-     VALUES($1, $2, $3, $4, $5, $6, $7, 'PENDING')
+    `INSERT INTO leaves(user_id, branch_id, leave_type, leave_duration, start_date, end_date, days, reason, status)
+     VALUES($1, $2, $3, $4, $5, $6, $7, $8, 'PENDING')
      RETURNING *`,
-    [u.id, branchId, lType, sDate, eDate, Number(days) || 1, reason || 'Leave requested by employee']
+    [u.id, branchId, lType, leaveDuration, sDate, eDate, requestedDays, reason || 'Leave requested by employee']
   );
 
   res.status(201).json({
@@ -80,6 +122,7 @@ router.post('/', ah(async (req, res) => {
       name: u.full_name,
       email: u.email,
       type: result.rows[0].leave_type,
+      duration: result.rows[0].leave_duration,
       dates: sDate === eDate ? String(sDate).slice(0, 10) : `${String(sDate).slice(0, 10)} to ${String(eDate).slice(0, 10)}`,
     }
   });
@@ -103,13 +146,41 @@ router.patch('/:id/status', allowRoles(...staffRoles), ah(async (req, res) => {
 }));
 
 router.patch('/:id', ah(async (req, res) => {
-  const { leaveType, type, startDate, endDate, days, reason, status } = req.body;
+  const { leaveType, type, startDate, endDate, days, reason, status, duration } = req.body;
   const lType = leaveType || type;
   const normalizedStatus = status ? String(status).toUpperCase() : null;
+  const leaveDuration = duration ? String(duration).toUpperCase() : null;
+  if (leaveDuration && !leaveDurations.has(leaveDuration)) {
+    return res.status(400).json({ error: 'Select a valid leave duration.' });
+  }
+
+  const existing = await pool.query(
+    'SELECT start_date, end_date, leave_duration FROM leaves WHERE id=$1',
+    [req.params.id]
+  );
+  if (!existing.rowCount) return res.status(404).json({ error: 'Leave request not found.' });
+
+  const currentLeave = existing.rows[0];
+  const nextDuration = leaveDuration || currentLeave.leave_duration || 'FULL_DAY';
+  const nextStartDate = startDate || String(currentLeave.start_date).slice(0, 10);
+  const nextEndDate = endDate || String(currentLeave.end_date).slice(0, 10);
+  if (!isValidDate(nextStartDate) || !isValidDate(nextEndDate) || nextStartDate > nextEndDate) {
+    return res.status(400).json({ error: 'Select a valid leave date range.' });
+  }
+  if (nextDuration !== 'FULL_DAY' && nextStartDate !== nextEndDate) {
+    return res.status(400).json({ error: 'Half-day leave must be requested for a single date.' });
+  }
+  const datesOrDurationChanged = Boolean(startDate || endDate || leaveDuration);
+  const nextDays = datesOrDurationChanged
+    ? nextDuration !== 'FULL_DAY'
+      ? 0.5
+      : Math.round((new Date(`${nextEndDate}T00:00:00Z`) - new Date(`${nextStartDate}T00:00:00Z`)) / 86400000) + 1
+    : days ?? null;
 
   const result = await pool.query(
     `UPDATE leaves
      SET leave_type=COALESCE($2, leave_type),
+         leave_duration=COALESCE($8, leave_duration),
          start_date=COALESCE($3, start_date),
          end_date=COALESCE($4, end_date),
          days=COALESCE($5, days),
@@ -118,7 +189,16 @@ router.patch('/:id', ah(async (req, res) => {
          updated_at=NOW()
      WHERE id=$1
      RETURNING *`,
-    [req.params.id, lType || null, startDate || null, endDate || null, days || null, reason || null, normalizedStatus]
+    [
+      req.params.id,
+      lType || null,
+      startDate || null,
+      endDate || null,
+      nextDays,
+      reason || null,
+      normalizedStatus,
+      leaveDuration,
+    ]
   );
   if (!result.rowCount) return res.status(404).json({ error: 'Leave request not found.' });
   res.json({ data: result.rows[0] });

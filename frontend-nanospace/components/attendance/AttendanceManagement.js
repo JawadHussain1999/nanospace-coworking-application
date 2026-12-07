@@ -30,6 +30,38 @@ const formatTime = (value) => value
   ? new Date(value).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
   : '—';
 
+const formatAttendanceDate = (value) => {
+  if (!value) return '—';
+  const date = new Date(`${String(value).slice(0, 10)}T00:00:00`);
+  return Number.isNaN(date.getTime())
+    ? String(value)
+    : date.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' });
+};
+
+const getPunctuality = (clockIn) => {
+  if (!clockIn) return { label: 'Not clocked in', color: 'secondary' };
+  const date = new Date(clockIn);
+  if (Number.isNaN(date.getTime())) return { label: 'Unknown', color: 'secondary' };
+  const timeParts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+  const part = (type) => Number(timeParts.find((item) => item.type === type)?.value || 0);
+  const secondsAfterStart = (part('hour') * 3600) + (part('minute') * 60) + part('second') - (9 * 3600);
+  if (secondsAfterStart <= 0) return { label: 'On time', color: 'success' };
+  const lateMinutes = Math.ceil(secondsAfterStart / 60);
+  const hours = Math.floor(lateMinutes / 60);
+  const minutes = lateMinutes % 60;
+  const lateDuration = [
+    hours ? `${hours} hr${hours === 1 ? '' : 's'}` : '',
+    minutes ? `${minutes} min${minutes === 1 ? '' : 's'}` : '',
+  ].filter(Boolean).join(' ');
+  return { label: `Late · ${lateDuration}`, color: 'danger' };
+};
+
 const formatDuration = (entry) => {
   if (!entry.clockOut) return 'In progress';
   const minutes = Math.max(0, Math.floor((new Date(entry.clockOut) - new Date(entry.clockIn)) / 60000));
@@ -135,7 +167,7 @@ export default function AttendanceManagement({ user }) {
     }
     setBusy(true);
     try {
-      setDetailEntry(getApiPayload(await api.attendance.detail(entry.id)));
+      setDetailEntry(normalizeAttendance(getApiPayload(await api.attendance.detail(entry.id))));
     } catch (error) {
       console.error('Could not load attendance details:', error);
       setNotice(getApiErrorMessage(error, 'Attendance details could not be loaded.'));
@@ -177,7 +209,19 @@ export default function AttendanceManagement({ user }) {
     { key: 'clockIn', label: 'Clock in', render: (value) => formatTime(value) },
     { key: 'clockOut', label: 'Clock out', render: (value) => formatTime(value) },
     { key: 'duration', label: 'Hours', render: (_, row) => formatDuration(row) },
-    { key: 'status', label: 'Status', render: (_, row) => <Badge color={row.clockOut ? 'secondary' : 'success'} pill>{row.clockOut ? 'Completed' : 'On shift'}</Badge> },
+    {
+      key: 'status',
+      label: 'Status',
+      render: (_, row) => {
+        const punctuality = getPunctuality(row.clockIn);
+        return (
+          <div className="d-flex flex-wrap gap-1">
+            <Badge color={punctuality.color} pill>{punctuality.label}</Badge>
+            <Badge color={row.clockOut ? 'secondary' : 'primary'} pill>{row.clockOut ? 'Completed' : 'On shift'}</Badge>
+          </div>
+        );
+      },
+    },
     ...(isApiEnabled ? [{
       key: 'actions', label: 'Actions', render: (_, row) => <div className="d-flex gap-2">
         <Button color="light" size="sm" disabled={busy} onClick={() => showAttendanceDetail(row)} aria-label={`View attendance for ${row.name}`}><FiEye /></Button>
@@ -252,9 +296,37 @@ export default function AttendanceManagement({ user }) {
           <DataTable columns={columns} rows={visibleEntries} rowKey="id" emptyMessage="No attendance records yet." pageSize={10} />
         )}
       </Card>
-      <Modal isOpen={Boolean(detailEntry)} toggle={() => setDetailEntry(null)} centered>
+      <Modal isOpen={Boolean(detailEntry)} toggle={() => setDetailEntry(null)} centered className="attendance-detail-modal">
         <ModalHeader toggle={() => setDetailEntry(null)}>Attendance record details</ModalHeader>
-        <ModalBody><pre className="small mb-0" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(detailEntry, null, 2)}</pre></ModalBody>
+        <ModalBody>
+          {detailEntry && (
+            <div className="attendance-detail-grid">
+              <div><span>Employee</span><strong>{detailEntry.name || '—'}</strong></div>
+              <div><span>Email</span><strong>{detailEntry.email || '—'}</strong></div>
+              <div><span>Branch</span><strong>{detailEntry.branch || '—'}</strong></div>
+              <div><span>Work date</span><strong>{formatAttendanceDate(detailEntry.date)}</strong></div>
+              <div><span>Clock in</span><strong>{formatTime(detailEntry.clockIn)}</strong></div>
+              <div><span>Clock out</span><strong>{formatTime(detailEntry.clockOut)}</strong></div>
+              <div><span>Hours worked</span><strong>{formatDuration(detailEntry)}</strong></div>
+              <div>
+                <span>Punctuality</span>
+                <Badge color={getPunctuality(detailEntry.clockIn).color} pill>
+                  {getPunctuality(detailEntry.clockIn).label}
+                </Badge>
+              </div>
+              <div>
+                <span>Shift status</span>
+                <Badge color={detailEntry.clockOut ? 'secondary' : 'primary'} pill>
+                  {detailEntry.clockOut ? 'Completed' : 'On shift'}
+                </Badge>
+              </div>
+              <div className="attendance-detail-notes">
+                <span>Notes</span>
+                <strong>{detailEntry.notes || 'No notes added.'}</strong>
+              </div>
+            </div>
+          )}
+        </ModalBody>
       </Modal>
       <DeleteConfirmModal
         isOpen={Boolean(checkoutEntry)}
@@ -279,7 +351,7 @@ function normalizeAttendance(entry) {
     ...entry,
     id: entry.id || entry._id || `${entry.email || entry.employeeEmail}-${date}`,
     email: entry.email || entry.employeeEmail || entry.employee_email || entry.user?.email || entry.employee?.email,
-    name: entry.name || entry.employeeName || entry.employee?.name || entry.user?.name || entry.email,
+    name: entry.name || entry.employeeName || entry.employee_name || entry.employee?.name || entry.user?.name || entry.email || entry.employeeEmail || entry.employee_email,
     branch: entry.branch?.name || entry.branch || entry.branchName || entry.branch_name,
     date,
     clockIn,

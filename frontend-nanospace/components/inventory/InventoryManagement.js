@@ -265,6 +265,7 @@ export default function InventoryManagement({ user }) {
             pageSize={10}
             emptyMessage="No inventory items match your search."
             itemLabel="items"
+            searchable={false}
           />
         )}
       </Card>

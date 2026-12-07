@@ -1,7 +1,8 @@
-import { useState, useEffect } from 'react';
-import { Table } from 'reactstrap';
+import { useState, useMemo } from 'react';
+import { Input, Table } from 'reactstrap';
 import {
   FiInbox,
+  FiSearch,
   FiChevronLeft,
   FiChevronRight,
   FiChevronsLeft,
@@ -158,18 +159,45 @@ export default function DataTable({
   pageSize: initialPageSize = 10,
   pageSizeOptions = [5, 10, 20, 50],
   itemLabel = 'records',
+  searchable = true,
+  searchPlaceholder = 'Search this table...',
 }) {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(initialPageSize);
+  const [searchQuery, setSearchQuery] = useState('');
+  const tableRows = useMemo(() => (Array.isArray(rows) ? rows : []), [rows]);
+  const filteredRows = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    if (!query) return tableRows;
+    return tableRows.filter((row) => columns.some((column) => {
+      const value = row?.[column.key];
+      return value != null && String(value).toLowerCase().includes(query);
+    }));
+  }, [columns, tableRows, searchQuery]);
 
-  // Reset to page 1 if the dataset changes or filters apply
-  useEffect(() => {
+  const handleSearchChange = (event) => {
+    setSearchQuery(event.target.value);
     setPage(1);
-  }, [rows?.length]);
+  };
 
-  if (!rows || rows.length === 0) {
+  if (tableRows.length === 0 || filteredRows.length === 0) {
     return (
       <div className="data-table-container">
+        {searchable && (
+          <div className="data-table-search-row">
+            <label className="table-search data-table-search">
+              <FiSearch size={16} aria-hidden="true" />
+              <Input
+                type="search"
+                bsSize="sm"
+                value={searchQuery}
+                onChange={handleSearchChange}
+                placeholder={searchPlaceholder}
+                aria-label={searchPlaceholder}
+              />
+            </label>
+          </div>
+        )}
         <div className="table-responsive">
           <Table className="align-middle data-table mb-0">
             <thead>
@@ -184,21 +212,23 @@ export default function DataTable({
             <div className="table-empty-icon">
               <FiInbox size={28} />
             </div>
-            <h6>{emptyMessage}</h6>
-            <p>Try selecting a different branch, adjusting filters, or creating a new record.</p>
+            <h6>{tableRows.length > 0 && searchQuery.trim() ? 'No records match your search.' : emptyMessage}</h6>
+            <p>{tableRows.length > 0 && searchQuery.trim()
+              ? 'Try another search term.'
+              : 'Try selecting a different branch, adjusting filters, or creating a new record.'}</p>
           </div>
         </div>
       </div>
     );
   }
 
-  const totalItems = rows.length;
+  const totalItems = filteredRows.length;
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
   const activePage = Math.min(Math.max(1, page), totalPages);
 
   const paginatedRows = pagination
-    ? rows.slice((activePage - 1) * pageSize, activePage * pageSize)
-    : rows;
+    ? filteredRows.slice((activePage - 1) * pageSize, activePage * pageSize)
+    : filteredRows;
 
   const handlePageSizeChange = (newSize) => {
     setPageSize(newSize);
@@ -207,6 +237,21 @@ export default function DataTable({
 
   return (
     <div className="data-table-container">
+      {searchable && (
+        <div className="data-table-search-row">
+          <label className="table-search data-table-search">
+            <FiSearch size={16} aria-hidden="true" />
+            <Input
+              type="search"
+              bsSize="sm"
+              value={searchQuery}
+              onChange={handleSearchChange}
+              placeholder={searchPlaceholder}
+              aria-label={searchPlaceholder}
+            />
+          </label>
+        </div>
+      )}
       <div className="table-responsive">
         <Table hover className="align-middle data-table mb-0">
           <thead>

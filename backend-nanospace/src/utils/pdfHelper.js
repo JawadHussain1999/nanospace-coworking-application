@@ -480,10 +480,12 @@ async function generateAgreementPdf(agreement) {
 }
 
 async function generateInvoicePdf(invoice) {
+  const taxRate = Number(invoice.tax_rate ?? (invoice.subtotal ? invoice.tax_amount / invoice.subtotal * 100 : 18));
   const items = Array.isArray(invoice.items) && invoice.items.length
     ? invoice.items.map((item) => ({
       ...item,
       unitRate: item.unitRate ?? item.unit_rate ?? item.rate,
+      taxPercent: item.taxPercent ?? item.tax_percent ?? taxRate,
     }))
     : [{
       name: 'Coworking services',
@@ -492,10 +494,9 @@ async function generateInvoicePdf(invoice) {
       subtotal: Number(invoice.subtotal || 0),
       taxAmount: Number(invoice.tax_amount || 0),
       total: Number(invoice.total_amount || 0),
-      taxPercent: Number(invoice.subtotal ? invoice.tax_amount / invoice.subtotal * 100 : 18),
+      taxPercent: taxRate,
       hsn_sac: '9973',
     }];
-  const taxRate = Number(invoice.subtotal ? invoice.tax_amount / invoice.subtotal * 100 : 18);
   const dueDate = invoice.due_date
     ? new Date(invoice.due_date).toLocaleDateString('en-IN', {
       day: '2-digit',
@@ -512,7 +513,7 @@ async function generateInvoicePdf(invoice) {
     valid_until: invoice.due_date,
     items,
     tax_rate: taxRate,
-    tax_mode: 'CGST_SGST',
+    tax_mode: invoice.tax_mode === 'IGST' ? 'IGST' : 'CGST_SGST',
     discount_amount: 0,
     terms_and_conditions: invoice.terms_and_conditions || [
       `Payment is due by ${dueDate}.`,
@@ -537,6 +538,8 @@ async function generateQuotationPdf(quotation, documentType = 'quotation') {
     const items = Array.isArray(quotation.items) ? quotation.items : [];
     const subtotal = Number(quotation.subtotal || 0);
     const tax = Number(quotation.tax_amount || 0);
+    const cgst = Number((tax / 2).toFixed(2));
+    const sgst = Number((tax - cgst).toFixed(2));
     const discount = Number(quotation.discount_amount || 0);
     const total = Number(quotation.total_amount || subtotal + tax - discount);
     const taxRate = Number(quotation.tax_rate ?? 18);
@@ -691,7 +694,8 @@ async function generateQuotationPdf(quotation, documentType = 'quotation') {
       const rate = Number(item.unitRate ?? item.rate ?? 0);
       const quantity = Number(item.quantity ?? item.qty ?? 1);
       const lineSubtotal = Number(item.subtotal ?? item.lineTotal ?? rate * quantity);
-      const lineTax = Number(item.taxAmount ?? (lineSubtotal * taxRate / 100).toFixed(2));
+      const lineTaxRate = Number(item.taxPercent ?? item.tax_percent ?? taxRate);
+      const lineTax = Number(item.taxAmount ?? (lineSubtotal * lineTaxRate / 100).toFixed(2));
       const lineTotal = Number(item.total ?? (lineSubtotal + lineTax).toFixed(2));
       const middle = y + rowHeight / 2 - 4;
       doc.fillColor(ink).font('Helvetica').fontSize(8)
@@ -704,7 +708,7 @@ async function generateQuotationPdf(quotation, documentType = 'quotation') {
         .text(item.hsn_sac || item.hsn || '-', columns[2] + 2, middle, { width: columns[3] - columns[2] - 5, align: 'center' })
         .text(String(quantity), columns[3] + 2, middle, { width: columns[4] - columns[3] - 5, align: 'center' })
         .text(money(rate), columns[4] + 2, middle, { width: columns[5] - columns[4] - 5, align: 'right' })
-        .text(`${taxRate}%`, columns[5] + 2, middle, { width: columns[6] - columns[5] - 5, align: 'right' })
+        .text(`${lineTaxRate}%`, columns[5] + 2, middle, { width: columns[6] - columns[5] - 5, align: 'right' })
         .font('Helvetica-Bold').text(money(lineTotal), columns[6] + 2, middle, { width: columns[7] - columns[6] - 6, align: 'right' });
       y += rowHeight;
     });
@@ -714,7 +718,7 @@ async function generateQuotationPdf(quotation, documentType = 'quotation') {
       ['Discount', -discount],
       ...(taxMode === 'IGST'
         ? [[`IGST (${taxRate}%)`, tax]]
-        : [[`CGST (${taxRate / 2}%)`, Number((tax / 2).toFixed(2))], [`SGST (${taxRate / 2}%)`, Number((tax - tax / 2).toFixed(2))]]),
+        : [[`CGST (${taxRate / 2}%)`, cgst], [`SGST (${taxRate / 2}%)`, sgst]]),
       ['Grand Total', total],
     ];
     const summaryHeight = 66;

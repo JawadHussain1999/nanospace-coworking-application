@@ -13,7 +13,8 @@ import {
   Row,
   Spinner,
 } from 'reactstrap';
-import { FiArrowLeft, FiPlus, FiSearch, FiUsers } from 'react-icons/fi';
+import DatePicker from 'react-datepicker';
+import { FiArrowLeft, FiCalendar, FiDownload, FiPlus, FiSearch, FiUsers } from 'react-icons/fi';
 import DataTable, { StatusBadge } from '../shared/DataTable';
 import { api, getApiCollection, getApiErrorMessage, isApiEnabled } from '../../services/api';
 import { readDemoJson, writeDemoJson } from '../../services/demoStorage';
@@ -67,6 +68,28 @@ function formatCheckIn(value) {
     : date.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+function getLocalDateValue(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function parseLocalDateValue(value) {
+  if (!value) return null;
+  const [year, month, day] = value.split('-').map(Number);
+  return new Date(year, month - 1, day);
+}
+
+function escapeCsvValue(value) {
+  const text = String(value ?? '');
+  const safeText = /^[\t\r\n ]*[=+\-@]/.test(text) ? `'${text}` : text;
+  return `"${safeText.replace(/"/g, '""')}"`;
+}
+
 function getInitialForm(user) {
   return {
     visitorName: '',
@@ -104,6 +127,8 @@ export default function VisitorsManagement({ user, isNew = false }) {
   const [branchFilter, setBranchFilter] = useState('All branches');
   const [visitTypeFilter, setVisitTypeFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [loading, setLoading] = useState(isApiEnabled);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -195,10 +220,61 @@ export default function VisitorsManagement({ user, isNew = false }) {
       || String(visitor.branch || '').toLowerCase() === branchFilter.toLowerCase();
     const matchesVisitType = visitTypeFilter === 'all'
       || String(visitor.visit_type || '').toUpperCase() === visitTypeFilter;
+    const visitDate = getLocalDateValue(visitor.check_in_at || visitor.checkInAt);
+    const matchesFromDate = !fromDate || (visitDate && visitDate >= fromDate);
+    const matchesToDate = !toDate || (visitDate && visitDate <= toDate);
     const searchText = `${visitor.visitor_name || ''} ${visitor.company_name || ''} ${visitor.phone || ''} ${visitor.email || ''} ${visitor.customer_name || ''} ${visitor.visit_reason || ''}`
       .toLowerCase();
-    return matchesBranch && matchesVisitType && searchText.includes(search.trim().toLowerCase());
-  }), [branchFilter, search, user, visitors, visitTypeFilter]);
+    return matchesBranch
+      && matchesVisitType
+      && matchesFromDate
+      && matchesToDate
+      && searchText.includes(search.trim().toLowerCase());
+  }), [branchFilter, fromDate, search, toDate, user, visitors, visitTypeFilter]);
+  const invalidDateRange = Boolean(fromDate && toDate && fromDate > toDate);
+
+  const exportVisitorsCsv = () => {
+    const headers = [
+      'Visitor ID',
+      'Visitor',
+      'Company',
+      'Phone',
+      'Email',
+      'Visit purpose',
+      'Visit details',
+      'Entry approval',
+      'Customer cabin',
+      'Branch',
+      'Visit time',
+      'Recorded by',
+      'Notes',
+    ];
+    const csvRows = filteredVisitors.map((visitor) => [
+      visitor.id,
+      visitor.visitor_name || visitor.visitorName,
+      visitor.company_name || visitor.companyName,
+      visitor.phone,
+      visitor.email,
+      VISIT_TYPE_LABELS[visitor.visit_type || visitor.visitType] || visitor.visit_type || visitor.visitType,
+      visitor.visit_reason || visitor.visitReason,
+      APPROVAL_STATUS_LABELS[visitor.approval_status || visitor.approvalStatus]
+        || visitor.approval_status
+        || visitor.approvalStatus
+        || 'Not required',
+      visitor.customer_name || visitor.customerName,
+      visitor.branch,
+      formatCheckIn(visitor.check_in_at || visitor.checkInAt),
+      visitor.recorded_by || visitor.recordedBy,
+      visitor.notes,
+    ].map(escapeCsvValue).join(','));
+    const csv = `\uFEFF${[headers.map(escapeCsvValue).join(','), ...csvRows].join('\r\n')}`;
+    const link = document.createElement('a');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    link.href = url;
+    link.download = `visitors-${fromDate}-to-${toDate}.csv`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   const columns = [
     { key: 'visitor_name', label: 'Visitor' },
@@ -494,13 +570,48 @@ export default function VisitorsManagement({ user, isNew = false }) {
               <FiSearch size={15} />
               <Input value={search} onChange={(event) => setSearch(event.target.value)} bsSize="sm" placeholder="Search visitors..." aria-label="Search visitors" />
             </div>
+            <div className="visitor-date-filter">
+              <div className="visitor-date-range-control">
+                <FiCalendar className="visitor-date-range-icon" aria-hidden="true" />
+                <DatePicker
+                  id="visitor-date-range"
+                  className="form-control form-control-sm visitor-date-range-input"
+                  selectsRange
+                  startDate={parseLocalDateValue(fromDate)}
+                  endDate={parseLocalDateValue(toDate)}
+                  onChange={(dates) => {
+                    const [start, end] = dates;
+                    setFromDate(getLocalDateValue(start));
+                    setToDate(getLocalDateValue(end));
+                  }}
+                  dateFormat="MMM d, yyyy"
+                  placeholderText="Select date range"
+                  isClearable
+                  showPopperArrow={false}
+                  aria-label="Filter visitors by date range"
+                />
+              </div>
+            </div>
+            <Button
+              color="light"
+              className="btn-soft text-nowrap"
+              onClick={exportVisitorsCsv}
+              disabled={loading || !fromDate || !toDate || invalidDateRange || !filteredVisitors.length}
+            >
+              <FiDownload className="me-2" />Export CSV
+            </Button>
           </div>
         </div>
+        {invalidDateRange && (
+          <div className="px-3 pt-2 small text-danger" role="alert">
+            The start date must be on or before the end date.
+          </div>
+        )}
         {error && <Alert color="danger" className="m-3 mb-0" toggle={() => setError('')}>{error}</Alert>}
         {loading ? (
           <div className="text-center py-4"><Spinner size="sm" className="me-2" />Loading visitors...</div>
         ) : (
-          <DataTable columns={columns} rows={filteredVisitors} rowKey="id" pageSize={10} emptyMessage="Create a visitor entry to see it listed here." itemLabel="visitors" />
+          <DataTable columns={columns} rows={filteredVisitors} rowKey="id" pageSize={10} emptyMessage="Create a visitor entry to see it listed here." itemLabel="visitors" searchable={false} />
         )}
       </Card>
     </div>
